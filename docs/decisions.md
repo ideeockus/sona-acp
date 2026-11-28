@@ -216,6 +216,7 @@ crates/
   api             HTTP API (axum)
   control-plane   бинарь `control-plane`: собирает компоненты (D87)
   cli             бинарь `sapctl`, CLI оператора
+  test-support    заглушки для тестов компонентов, только dev-зависимость
 extension/        Pi-расширение на TS
 ```
 
