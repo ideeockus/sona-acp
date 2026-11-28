@@ -8,7 +8,7 @@
   import { poll } from "../lib/poll.svelte";
   import { navigate } from "../lib/router.svelte";
   import { spendSince, startOfToday, took } from "../lib/runs";
-  import type { Agent, AgentVersion, MemoryRecord, RunRecord, Status, Task } from "../lib/types";
+  import type { Agent, AgentVersion, MemoryRecord, RunRecord, Skill, Status, Task } from "../lib/types";
 
   let { alias }: { alias: string } = $props();
 
@@ -18,18 +18,20 @@
   let tasks = $state<Task[]>([]);
   let status = $state<Status | null>(null);
   let memory = $state<MemoryRecord[]>([]);
+  let library = $state<Skill[]>([]);
   let missing = $state(false);
   let now = $state(Date.now());
 
   poll(async () => {
     try {
-      [agent, versions, runs, tasks, status, memory] = await Promise.all([
+      [agent, versions, runs, tasks, status, memory, library] = await Promise.all([
         api.get<Agent>(`/agents/${alias}`),
         api.get<AgentVersion[]>(`/agents/${alias}/versions`),
         api.get<RunRecord[]>(`/runs?agent=${alias}`),
         api.get<Task[]>("/tasks"),
         api.get<Status>("/status"),
         api.get<MemoryRecord[]>(`/agents/${alias}/memory`),
+        api.get<Skill[]>("/skills"),
       ]);
       now = Date.now();
     } catch (e) {
@@ -161,6 +163,15 @@
         <dd class="mono">{agent.model.provider}/{agent.model.id}</dd>
         <dt>Access</dt>
         <dd>{#each agent.access as a}<span class="chip">{accessLabel(a)}</span>{:else}<span class="muted">Only its own messages</span>{/each}</dd>
+        {#if agent.skills.length}
+          <dt>Skills</dt>
+          <dd>
+            {#each agent.skills as name (name)}
+              {@const known = library.find((s) => s.name === name)}
+              <a class="chip mono" class:off={!known?.enabled} href="/skills/{name}" title={known?.enabled ? known.description : "disabled in the library: not mounted"}>{name}</a>
+            {/each}
+          </dd>
+        {/if}
         <dt>May write to</dt>
         <dd>{agent.allow_message_to.length ? agent.allow_message_to.map((a) => `@${a}`).join(", ") : "nobody"}</dd>
         <dt>Prompt</dt>
@@ -252,6 +263,10 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+  .chip.off {
+    opacity: 0.55;
+    text-decoration: line-through;
   }
   .chip {
     padding: 2px 8px;

@@ -96,24 +96,24 @@ Workdir живёт дольше Run. Это локальный рабочий д
 
 ### 4.3. Карточка агента
 
-Состав карточки (D69, `connectors` и `limits` появятся позже):
+Состав карточки (D69):
 
 ```json
 {
   "alias": "coder",
   "title": "Реализует задачи по коду",
-  "model": { "provider": "anthropic", "id": "<модель>" },
-  "access": ["read_files", "write_files", "tasks", "send_messages"],
+  "model": { "provider": "opencode-go", "id": "glm-5.3" },
+  "access": ["read_files", "write_files", "tasks", "send_messages", "files"],
+  "allow_message_to": ["manager", "user"],
+  "prompt": "You write code.",
   "hue": 25,
-  "allow_message_to": ["manager"],
-  "connectors": ["gitlab"],
-  "limits": { "max_turns_per_run": 50, "max_tokens_per_run": 200000, "max_wakes_per_hour": 20 }
+  "skills": ["pdf"]
 }
 ```
 
-`access` — группы инструментов (D99): `read_files` (`read`, `ls`, `grep`, `find`), `write_files` (`write`, `edit`), `shell` (`bash`), `tasks` (`task_*`), `send_messages` (`send_message`). `read_messages` есть у всех (D94).
+`model` — одна из моделей, на которые у Pi есть ключ (D104). `access` — группы инструментов (D99): `read_files` (`read`, `ls`, `grep`, `find`), `write_files` (`write`, `edit`), `shell` (`bash`), `tasks` (`task_*`), `send_messages` (`send_message`), `files` (`file_upload`, `file_download`, `file_list`). Без гранта есть у всех: `read_messages` (D94), память `memory_*` (D108) и `skill_propose` (D109). `skills` — из библиотеки (D109). Коннекторы появятся позже (O10).
 
-Карточка — декларация. Права проверяются при каждом обращении. Числа лимитов в примере условные (O32). Совместимость с A2A не нужна.
+Карточка — декларация. Права проверяются при каждом обращении. Совместимость с A2A не нужна.
 
 ### 4.4. Статус
 
@@ -288,7 +288,7 @@ history         # append-only: when, who, what
 - Задача сама не будит агентов, будят сообщения.
 - `needs_human` — задача ждёт решения оператора. Когда Manager к нему обращается — O29.
 
-Как оператор видит задачи («в работе / завершено / ждёт тебя» с результатом) — O30.
+Оператор видит задачи на экране Tasks с фильтром по статусу и на странице задачи: таймлайн Run, история, файлы, результат (D102, D111).
 
 ## 11. Память
 
@@ -343,12 +343,11 @@ timestamp, actor, component, action, decision, result, reason, run_id, correlati
 
 **Циклы** (D37):
 
-- лимит Run'ов на `correlation_id`;
-- лимит глубины `in_reply_to`;
-- лимит ходов и токенов на Run;
-- лимит пробуждений агента за окно.
+- лимит Run'ов на цепочку (30 по умолчанию);
+- лимит стоимости цепочки ($5);
+- лимит пробуждений агента за окно (20 за 10 минут).
 
-Числа — O32, детектор циклов — после v1. Оператор останавливает цепочку командой: активные Run'ы прерываются, новые пробуждения по её `correlation_id` запрещаются (D27).
+Срабатывание останавливает цепочку с причиной, `resume` начинает счёт заново (D100); числа задаются в `[limits]`. Детектор циклов — после v1. Оператор останавливает цепочку командой: активные Run'ы прерываются, новые пробуждения по её `correlation_id` запрещаются (D27).
 
 **Prompt injection.** Полной защиты нет, поэтому ограничиваем последствия. v1 (D50):
 

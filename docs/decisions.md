@@ -203,7 +203,7 @@
 ```text
 crates/
   common          trait'ы компонентов, DTO, ошибки, типы id
-  agent-registry  агенты, гранты, коннекторы
+  agent-registry  агенты, адаптеры, credential'ы, сессии UI
   message-broker  сообщения, inbox, курсоры
   task-manager    задачи
   tool-gateway    проверка tool call по гранту
@@ -211,6 +211,7 @@ crates/
   file-storage    File Storage поверх S3
   scheduler       расписания
   agent-memory    записи памяти
+  skills          библиотека skills: снимки из git и предложения агентов
   agent-runtime   Agent Runtime, launcher, протокол Pi RPC
   api             HTTP API (axum)
   control-plane   бинарь `control-plane`: собирает компоненты (D87)

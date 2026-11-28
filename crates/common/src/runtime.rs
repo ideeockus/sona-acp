@@ -56,7 +56,7 @@ pub enum RunOutcome {
     Running,
     Ok,
     Error,
-    /// Aborted because its chain was stopped (D27).
+    /// Aborted: its chain was stopped (D27) or its agent disabled or deleted (D101).
     Stopped,
 }
 
