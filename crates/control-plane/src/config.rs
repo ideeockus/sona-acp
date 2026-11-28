@@ -39,6 +39,53 @@ pub struct Config {
     pub limits: Limits,
     /// File Storage on an S3 store, RustFS (D106). Without it, files are off.
     pub storage: Option<Storage>,
+    #[serde(default)]
+    pub container: Container,
+}
+
+/// `[container]`: what one Run's container may take of the host (D113), each key
+/// optional.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Container {
+    pub memory_mb: u32,
+    pub cpus: f64,
+    pub pids: u32,
+}
+
+impl Default for Container {
+    fn default() -> Self {
+        let resources = control_plane_agent_runtime::launcher::Resources::default();
+        Self {
+            memory_mb: resources.memory_mib,
+            cpus: resources.cpus,
+            pids: resources.pids,
+        }
+    }
+}
+
+impl Container {
+    pub fn to_resources(&self) -> control_plane_agent_runtime::launcher::Resources {
+        control_plane_agent_runtime::launcher::Resources {
+            memory_mib: self.memory_mb,
+            cpus: self.cpus,
+            pids: self.pids,
+        }
+    }
+
+    /// Pi on Node needs some room; a zero would make every Run fail at start.
+    fn check(&self) -> Result<(), String> {
+        if self.memory_mb < 256 {
+            return Err("container.memory_mb must be at least 256".to_owned());
+        }
+        if !(self.cpus.is_finite() && self.cpus > 0.0) {
+            return Err("container.cpus must be a positive number".to_owned());
+        }
+        if self.pids < 32 {
+            return Err("container.pids must be at least 32".to_owned());
+        }
+        Ok(())
+    }
 }
 
 /// `[storage]`. The keys come from `SONA_S3_ACCESS_KEY` and `SONA_S3_SECRET_KEY`,
@@ -138,6 +185,7 @@ impl Config {
             ));
         }
         config.limits.check()?;
+        config.container.check()?;
         Ok(config)
     }
 }
@@ -192,6 +240,24 @@ mod tests {
         ] {
             assert!(
                 Config::parse(&format!("{MINIMAL}\n[limits]\n{invalid}")).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn container_limits_have_defaults_and_a_floor() {
+        let config = Config::parse(MINIMAL).unwrap();
+        let resources = config.container.to_resources();
+        assert_eq!(
+            (resources.memory_mib, resources.cpus, resources.pids),
+            (1024, 0.5, 256)
+        );
+        let config = Config::parse(&format!("{MINIMAL}\n[container]\ncpus = 2")).unwrap();
+        assert_eq!(config.container.to_resources().cpus, 2.0);
+        for invalid in ["memory_mb = 64", "cpus = 0", "pids = 4"] {
+            assert!(
+                Config::parse(&format!("{MINIMAL}\n[container]\n{invalid}")).is_err(),
                 "{invalid}"
             );
         }

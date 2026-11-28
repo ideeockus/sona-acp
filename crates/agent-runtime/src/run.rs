@@ -18,6 +18,11 @@ use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 
+/// Pi closed its output before the Run's work was done.
+const EXITED_EARLY: &str = "Pi exited before settling";
+/// The exit code of a process killed by SIGKILL.
+const KILLED: i32 = 137;
+
 type Commands = CommandWriter<Box<dyn AsyncWrite + Send + Unpin>>;
 type Events = EventReader<Box<dyn AsyncRead + Send + Unpin>>;
 
@@ -289,6 +294,12 @@ impl Inner {
             let _ = process.kill().await;
         }
         let exit = process.wait().await?;
+        // SIGKILL on a Pi that stopped by itself: the kernel, at the memory limit (D113).
+        if exit == Some(KILLED) && matches!(&talked, Err(Error::Internal(e)) if e == EXITED_EARLY) {
+            return Err(Error::Internal(
+                "Pi was killed (exit 137): most likely its container ran out of memory".to_owned(),
+            ));
+        }
         let ended = talked?;
         if exit != Some(0) {
             return Err(Error::Internal(format!("Pi exited with {exit:?}")));
@@ -353,7 +364,7 @@ impl Inner {
                         return Err(Error::Internal(format!("Pi refused {command}: {error}")));
                     }
                     Some(_) => {}
-                    None => return Err(Error::Internal("Pi exited before settling".to_owned())),
+                    None => return Err(Error::Internal(EXITED_EARLY.to_owned())),
                 },
                 () = stop.notify.notified(), if !stopping => {
                     stopping = true;

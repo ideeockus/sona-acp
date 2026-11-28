@@ -39,3 +39,10 @@ agent_network = "sona-agents"
 # [storage]
 # endpoint = "http://127.0.0.1:9000"
 # bucket = "sona"
+
+# What one Run's container may take of the host (D113). Past the memory the kernel
+# kills it and the Run fails with that reason. These are the defaults.
+# [container]
+# memory_mb = 1024
+# cpus = 0.5
+# pids = 256

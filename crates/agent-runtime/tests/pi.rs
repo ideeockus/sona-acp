@@ -6,7 +6,7 @@
 //! ```
 
 use control_plane_agent_runtime::launcher::{
-    ContainerUser, DockerLauncher, Launcher, Mount, RunSpec,
+    ContainerUser, DockerLauncher, Launcher, Mount, Resources, RunSpec,
 };
 use control_plane_agent_runtime::rpc::{Command, CommandWriter, Event, EventReader};
 use control_plane_common::RunId;
@@ -52,6 +52,7 @@ async fn real_pi_answers_over_rpc_in_a_container() {
         "sona-plane-agent:dev",
         None,
         ContainerUser::owner_of(&root).unwrap(),
+        Resources::default(),
     )
     .start(spec)
     .await

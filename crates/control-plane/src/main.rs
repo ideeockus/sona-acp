@@ -184,6 +184,7 @@ async fn serve(config: Config) -> Result<(), Failure> {
                     config.agent_image,
                     config.agent_network,
                     ContainerUser::owner_of(&config.data_dir)?,
+                    config.container.to_resources(),
                 )),
                 skills: skills.clone(),
             },

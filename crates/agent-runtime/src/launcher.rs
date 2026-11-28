@@ -69,20 +69,46 @@ impl ContainerUser {
     }
 }
 
+/// What one Run's container may take of the host (D113): past the memory the kernel
+/// kills it, the processor is shared out, and a fork bomb hits the process limit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Resources {
+    pub memory_mib: u32,
+    pub cpus: f64,
+    pub pids: u32,
+}
+
+impl Default for Resources {
+    fn default() -> Self {
+        Self {
+            memory_mib: 1024,
+            cpus: 0.5,
+            pids: 256,
+        }
+    }
+}
+
 /// Runs Pi in a fresh container per Run, through the `docker` CLI (D83).
 pub struct DockerLauncher {
     image: String,
     network: Option<String>,
     user: ContainerUser,
+    resources: Resources,
 }
 
 impl DockerLauncher {
     /// `network` is the Docker network agents join; Docker's default bridge if `None` (D88).
-    pub fn new(image: impl Into<String>, network: Option<String>, user: ContainerUser) -> Self {
+    pub fn new(
+        image: impl Into<String>,
+        network: Option<String>,
+        user: ContainerUser,
+        resources: Resources,
+    ) -> Self {
         Self {
             image: image.into(),
             network,
             user,
+            resources,
         }
     }
 
@@ -110,6 +136,18 @@ impl DockerLauncher {
         args.extend([
             "--user".to_owned(),
             format!("{}:{}", self.user.uid, self.user.gid),
+        ]);
+        // Swap equal to memory: no swapping past the limit, the kernel kills instead.
+        let memory = format!("{}m", self.resources.memory_mib);
+        args.extend([
+            "--memory".to_owned(),
+            memory.clone(),
+            "--memory-swap".to_owned(),
+            memory,
+            "--cpus".to_owned(),
+            self.resources.cpus.to_string(),
+            "--pids-limit".to_owned(),
+            self.resources.pids.to_string(),
         ]);
         if let Some(network) = &self.network {
             args.extend(["--network".to_owned(), network.clone()]);
@@ -226,8 +264,12 @@ mod tests {
             uid: 1001,
             gid: 1002,
         };
-        let launcher =
-            DockerLauncher::new("sona-plane-agent:dev", Some("sona-agents".to_owned()), user);
+        let launcher = DockerLauncher::new(
+            "sona-plane-agent:dev",
+            Some("sona-agents".to_owned()),
+            user,
+            Resources::default(),
+        );
         let args = launcher.args(&spec);
         let line = args.join(" ");
 
@@ -241,6 +283,9 @@ mod tests {
             "--read-only",
             "--network sona-agents",
             "--user 1001:1002",
+            "--memory 1024m --memory-swap 1024m",
+            "--cpus 0.5",
+            "--pids-limit 256",
         ] {
             assert!(line.contains(hardening), "missing {hardening}");
         }
