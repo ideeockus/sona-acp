@@ -873,7 +873,7 @@ fn substitute(args: &Value, request: &Value) -> Value {
         .into_iter()
         .flatten()
         .filter(|m| m["role"] == "tool")
-        .last()
+        .next_back()
         .map(|m| content_text(&m["content"]))
         .unwrap_or_default();
     let id = serde_json::from_str::<Value>(&last)
