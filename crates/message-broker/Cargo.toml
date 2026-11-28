@@ -15,4 +15,5 @@ sqlx.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+control-plane-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

@@ -1,53 +1,9 @@
 use super::*;
-use control_plane_common::registry::{Secret, Session};
 use control_plane_common::{CorrelationId, RunId};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-
-const LEAKED: &str = "sona_plane_rt_leaked";
-
-/// Only `LEAKED` counts as an active Run token.
-struct OneActiveToken;
-
-#[async_trait]
-impl Credentials for OneActiveToken {
-    async fn create_operator(&self, _: &Alias) -> Result<Secret> {
-        unimplemented!()
-    }
-    async fn issue_run_token(&self, _: &Alias, _: RunId, _: CorrelationId) -> Result<Secret> {
-        unimplemented!()
-    }
-    async fn revoke_run_token(&self, _: RunId) -> Result<()> {
-        unimplemented!()
-    }
-    async fn revoke_all_run_tokens(&self) -> Result<()> {
-        unimplemented!()
-    }
-    async fn authenticate(&self, _: &str) -> Result<Caller> {
-        unimplemented!()
-    }
-    async fn contains_active_run_token(&self, content: &str) -> Result<bool> {
-        Ok(content.contains(LEAKED))
-    }
-    async fn open_session(&self, _: &str) -> Result<Session> {
-        unimplemented!()
-    }
-    async fn session_caller(&self, _: &str) -> Result<Caller> {
-        unimplemented!()
-    }
-    async fn close_session(&self, _: &str) -> Result<()> {
-        unimplemented!()
-    }
-}
+use control_plane_test_support::{LEAKED, OneActiveToken, memory_pool};
 
 async fn memory() -> SqliteMemory {
-    // One connection that never closes: every connection gets its own in-memory database.
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_with(SqliteConnectOptions::new().in_memory(true))
-        .await
-        .unwrap();
+    let pool = memory_pool().await;
     SqliteMemory::new(pool, Arc::new(OneActiveToken))
         .await
         .unwrap()

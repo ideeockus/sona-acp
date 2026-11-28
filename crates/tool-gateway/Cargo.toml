@@ -12,4 +12,5 @@ async-trait.workspace = true
 control-plane-common.workspace = true
 
 [dev-dependencies]
+control-plane-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

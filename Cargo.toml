@@ -25,6 +25,7 @@ control-plane-message-broker = { path = "crates/message-broker" }
 control-plane-scheduler = { path = "crates/scheduler" }
 control-plane-skills = { path = "crates/skills" }
 control-plane-task-manager = { path = "crates/task-manager" }
+control-plane-test-support = { path = "crates/test-support" }
 control-plane-tool-gateway = { path = "crates/tool-gateway" }
 flate2 = "1"
 http-body-util = "0.1"

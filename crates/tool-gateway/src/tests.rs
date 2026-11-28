@@ -1,7 +1,7 @@
 use super::*;
 use control_plane_common::registry::{Access, Agent, AgentCard, AgentState, ModelRef};
 use control_plane_common::{Alias, CorrelationId, RunId};
-use std::sync::Mutex;
+use control_plane_test_support::Recorded;
 
 /// `@coder` with a fixed set of tools.
 struct Directory;
@@ -39,17 +39,6 @@ impl AgentDirectory for Directory {
             version: 1,
             state: Default::default(),
         })
-    }
-}
-
-#[derive(Default)]
-struct Recorded(Mutex<Vec<Event>>);
-
-#[async_trait]
-impl JournalWriter for Recorded {
-    async fn record(&self, event: Event) -> Result<()> {
-        self.0.lock().unwrap().push(event);
-        Ok(())
     }
 }
 

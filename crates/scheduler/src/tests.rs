@@ -3,7 +3,7 @@ use control_plane_common::broker::{Conversation, InboxBatch, Message, Notificati
 use control_plane_common::journal::Decision;
 use control_plane_common::registry::{Agent, AgentCard, AgentState, ModelRef};
 use control_plane_common::{CorrelationId, RunId, SessionKey};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use control_plane_test_support::{Recorded, memory_pool};
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -131,28 +131,6 @@ impl AgentDirectory for Directory {
     }
 }
 
-#[derive(Default)]
-struct Recorded(Mutex<Vec<Event>>);
-
-#[async_trait]
-impl JournalWriter for Recorded {
-    async fn record(&self, event: Event) -> Result<()> {
-        self.0.lock().unwrap().push(event);
-        Ok(())
-    }
-}
-
-impl Recorded {
-    fn actions(&self) -> Vec<(String, Option<Outcome>)> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|e| (e.action.clone(), e.result))
-            .collect()
-    }
-}
-
 struct Setup {
     scheduler: SqliteScheduler,
     broker: Arc<Broker>,
@@ -169,14 +147,7 @@ impl Setup {
 }
 
 async fn setup() -> Setup {
-    // One connection that never closes: every connection gets its own in-memory database.
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_with(SqliteConnectOptions::new().in_memory(true))
-        .await
-        .unwrap();
+    let pool = memory_pool().await;
     let broker = Arc::new(Broker::default());
     let journal = Arc::new(Recorded::default());
     let now = Arc::new(Mutex::new(at("2026-11-28T05:00:00Z")));

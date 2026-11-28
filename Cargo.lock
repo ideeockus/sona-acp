@@ -370,6 +370,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "sqlx",
  "tokio",
 ]
@@ -380,6 +381,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "rand 0.9.5",
  "serde",
  "serde_json",
@@ -394,6 +396,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "serde",
  "serde_json",
  "sqlx",
@@ -446,6 +449,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "rust-s3",
  "sqlx",
  "tokio",
@@ -457,6 +461,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "serde_json",
  "sqlx",
  "tokio",
@@ -468,6 +473,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "croner",
  "jiff",
  "sqlx",
@@ -480,6 +486,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "serde_json",
  "sha2",
  "sqlx",
@@ -493,10 +500,20 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "serde",
  "serde_json",
  "sqlx",
  "tokio",
+]
+
+[[package]]
+name = "control-plane-test-support"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "control-plane-common",
+ "sqlx",
 ]
 
 [[package]]
@@ -505,6 +522,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "control-plane-common",
+ "control-plane-test-support",
  "tokio",
 ]
 

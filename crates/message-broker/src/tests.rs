@@ -1,13 +1,9 @@
 use super::*;
 use control_plane_common::files::FileInfo;
-use control_plane_common::registry::{
-    Adapter, Agent, AgentCard, AgentState, ModelRef, Secret, Session,
-};
+use control_plane_common::registry::{Adapter, Agent, AgentCard, AgentState, ModelRef};
 use control_plane_common::{FileId, RunId};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use control_plane_test_support::{LEAKED, OneActiveToken, Recorded, memory_pool};
 use std::sync::Mutex;
-
-const LEAKED: &str = "sona_plane_rt_leaked";
 
 /// Agents keyed by alias, each allowed to message the listed aliases; some disabled.
 struct Directory(Vec<AgentCard>, Mutex<Vec<Alias>>);
@@ -34,40 +30,6 @@ impl AgentDirectory for Directory {
                 AgentState::Active
             },
         })
-    }
-}
-
-/// Treats `LEAKED` as the only active token.
-struct OneActiveToken;
-
-#[async_trait]
-impl Credentials for OneActiveToken {
-    async fn create_operator(&self, _: &Alias) -> Result<Secret> {
-        unimplemented!()
-    }
-    async fn issue_run_token(&self, _: &Alias, _: RunId, _: CorrelationId) -> Result<Secret> {
-        unimplemented!()
-    }
-    async fn revoke_run_token(&self, _: RunId) -> Result<()> {
-        unimplemented!()
-    }
-    async fn revoke_all_run_tokens(&self) -> Result<()> {
-        unimplemented!()
-    }
-    async fn authenticate(&self, _: &str) -> Result<Caller> {
-        unimplemented!()
-    }
-    async fn contains_active_run_token(&self, content: &str) -> Result<bool> {
-        Ok(content.contains(LEAKED))
-    }
-    async fn open_session(&self, _: &str) -> Result<Session> {
-        unimplemented!()
-    }
-    async fn session_caller(&self, _: &str) -> Result<Caller> {
-        unimplemented!()
-    }
-    async fn close_session(&self, _: &str) -> Result<()> {
-        unimplemented!()
     }
 }
 
@@ -149,18 +111,6 @@ fn alias_of_github_target() -> Alias {
     "manager".parse().unwrap()
 }
 
-/// Keeps every recorded event.
-#[derive(Default)]
-struct Recorded(Mutex<Vec<Event>>);
-
-#[async_trait]
-impl JournalWriter for Recorded {
-    async fn record(&self, event: Event) -> Result<()> {
-        self.0.lock().unwrap().push(event);
-        Ok(())
-    }
-}
-
 struct Setup {
     broker: SqliteBroker,
     directory: Arc<Directory>,
@@ -200,17 +150,6 @@ fn card(name: &str, allow_message_to: &[&str]) -> AgentCard {
 /// `@manager` and `@coder` may message each other; `@coder` may also message the operator.
 async fn setup() -> Setup {
     setup_on(memory_pool().await).await
-}
-
-async fn memory_pool() -> SqlitePool {
-    // One connection that never closes: every connection gets its own in-memory database.
-    SqlitePoolOptions::new()
-        .max_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_with(SqliteConnectOptions::new().in_memory(true))
-        .await
-        .unwrap()
 }
 
 async fn setup_on(pool: SqlitePool) -> Setup {

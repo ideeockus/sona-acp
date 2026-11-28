@@ -13,8 +13,8 @@ use control_plane_common::skills::SkillMounts;
 use control_plane_common::{
     Alias, Caller, CorrelationId, Error, MessageId, Result, RunId, SessionKey, TaskId, Timestamp,
 };
+use control_plane_test_support::memory_pool;
 use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -467,18 +467,6 @@ struct Setup {
     inbox: Arc<Inbox>,
     journal: Arc<Journal>,
     pi: Arc<FakePi>,
-}
-
-/// An in-memory database that lives as long as the pool.
-async fn memory_pool() -> SqlitePool {
-    // One connection that never closes: every connection gets its own in-memory database.
-    SqlitePoolOptions::new()
-        .max_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_with(SqliteConnectOptions::new().in_memory(true))
-        .await
-        .unwrap()
 }
 
 fn operator() -> Caller {

@@ -1,12 +1,9 @@
 use super::*;
-use control_plane_common::registry::{Secret, Session};
 use control_plane_common::tasks::{NewTask, Task, TaskStatus, TaskUpdate, TaskView};
 use control_plane_common::{CorrelationId, RunId};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use control_plane_test_support::{LEAKED, OneActiveToken, Recorded, memory_pool};
 use std::collections::HashMap;
 use std::sync::Mutex;
-
-const LEAKED: &str = "sona_plane_rt_leaked";
 
 /// Objects in memory, by key.
 #[derive(Default)]
@@ -25,40 +22,6 @@ impl ObjectStore for Memory {
             .get(key)
             .ok_or_else(|| Error::Internal(format!("no {key}")))?;
         Ok(content.clone())
-    }
-}
-
-/// Only `LEAKED` counts as an active Run token.
-struct OneActiveToken;
-
-#[async_trait]
-impl Credentials for OneActiveToken {
-    async fn create_operator(&self, _: &Alias) -> Result<Secret> {
-        unimplemented!()
-    }
-    async fn issue_run_token(&self, _: &Alias, _: RunId, _: CorrelationId) -> Result<Secret> {
-        unimplemented!()
-    }
-    async fn revoke_run_token(&self, _: RunId) -> Result<()> {
-        unimplemented!()
-    }
-    async fn revoke_all_run_tokens(&self) -> Result<()> {
-        unimplemented!()
-    }
-    async fn authenticate(&self, _: &str) -> Result<Caller> {
-        unimplemented!()
-    }
-    async fn contains_active_run_token(&self, content: &str) -> Result<bool> {
-        Ok(content.contains(LEAKED))
-    }
-    async fn open_session(&self, _: &str) -> Result<Session> {
-        unimplemented!()
-    }
-    async fn session_caller(&self, _: &str) -> Result<Caller> {
-        unimplemented!()
-    }
-    async fn close_session(&self, _: &str) -> Result<()> {
-        unimplemented!()
     }
 }
 
@@ -105,17 +68,6 @@ impl TaskManager for OneTask {
     }
 }
 
-#[derive(Default)]
-struct Recorded(Mutex<Vec<Event>>);
-
-#[async_trait]
-impl JournalWriter for Recorded {
-    async fn record(&self, event: Event) -> Result<()> {
-        self.0.lock().unwrap().push(event);
-        Ok(())
-    }
-}
-
 struct Setup {
     files: SqliteFileStorage,
     objects: Arc<Memory>,
@@ -123,14 +75,7 @@ struct Setup {
 }
 
 async fn setup() -> Setup {
-    // One connection that never closes: every connection gets its own in-memory database.
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_with(SqliteConnectOptions::new().in_memory(true))
-        .await
-        .unwrap();
+    let pool = memory_pool().await;
     let objects = Arc::new(Memory::default());
     let journal = Arc::new(Recorded::default());
     let files = SqliteFileStorage::new(

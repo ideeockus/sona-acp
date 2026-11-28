@@ -17,4 +17,5 @@ tokio = { workspace = true, features = ["fs", "process", "time"] }
 uuid.workspace = true
 
 [dev-dependencies]
+control-plane-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

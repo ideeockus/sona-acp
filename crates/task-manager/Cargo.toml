@@ -15,4 +15,5 @@ serde_json.workspace = true
 sqlx.workspace = true
 
 [dev-dependencies]
+control-plane-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

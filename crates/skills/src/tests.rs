@@ -1,17 +1,10 @@
 use super::*;
 use control_plane_common::{CorrelationId, RunId};
+use control_plane_test_support::memory_pool;
 use snapshot::frontmatter;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 async fn library(name: &str) -> SqliteSkills {
-    // One connection that never closes: every connection gets its own in-memory database.
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .connect_with(SqliteConnectOptions::new().in_memory(true))
-        .await
-        .unwrap();
+    let pool = memory_pool().await;
     let root = PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../target/test-skills"
