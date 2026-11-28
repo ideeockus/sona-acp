@@ -275,4 +275,11 @@
     gap: 6px 16px;
     border-top: 1px solid var(--line);
   }
+  /* A phone keeps what, state and when; the rest is on wider screens. */
+  @media (max-width: 720px) {
+    table :is(th, td):nth-child(3),
+    table :is(th, td):nth-child(5) {
+      display: none;
+    }
+  }
 </style>

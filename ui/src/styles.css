@@ -306,4 +306,18 @@ label > :is(input, select, textarea) {
     padding-left: 16px;
     padding-right: 16px;
   }
+  .screen-body {
+    padding-top: 16px;
+    gap: 16px;
+  }
+  th,
+  td {
+    padding: 8px 10px;
+  }
+  .panel-head,
+  .panel-body,
+  .empty {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
 }

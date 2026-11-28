@@ -155,7 +155,7 @@
 
     {#if schedules}
       <div class="table-wrap">
-        <table>
+        <table class="schedules">
           <thead><tr><th>Agent</th><th>When</th><th>Message</th><th>Next</th><th>Last</th><th></th></tr></thead>
           <tbody>
             {#each schedules as s (s.id)}
@@ -232,7 +232,7 @@
     {/if}
 
     <div class="table-wrap">
-      <table>
+      <table class="adapters">
         <thead><tr><th>Adapter</th><th>What it brings</th><th>May write to</th><th></th></tr></thead>
         <tbody>
           {#each adapters as a (a.alias)}
@@ -331,7 +331,8 @@
   .row-actions {
     white-space: nowrap;
     display: flex;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 8px 16px;
     justify-content: flex-end;
   }
   .off td:not(.row-actions) {
@@ -339,5 +340,13 @@
   }
   .panel + .panel {
     margin-top: 16px;
+  }
+  /* A phone keeps what, state and when; the rest is on wider screens. */
+  @media (max-width: 720px) {
+    .schedules :is(th, td):nth-child(3),
+    .schedules :is(th, td):nth-child(5),
+    .adapters :is(th, td):nth-child(2) {
+      display: none;
+    }
   }
 </style>

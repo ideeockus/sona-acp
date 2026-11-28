@@ -63,4 +63,11 @@
     background: var(--accent-soft);
     color: var(--accent-text);
   }
+  /* A phone keeps what, state and when; the rest is on wider screens. */
+  @media (max-width: 720px) {
+    table :is(th, td):nth-child(4),
+    table :is(th, td):nth-child(5) {
+      display: none;
+    }
+  }
 </style>

@@ -112,4 +112,13 @@
     overflow-wrap: anywhere;
     max-width: 320px;
   }
+  /* A phone keeps what, state and when; the rest is on wider screens. */
+  @media (max-width: 720px) {
+    table :is(th, td):nth-child(2),
+    table :is(th, td):nth-child(4),
+    table :is(th, td):nth-child(6),
+    table :is(th, td):nth-child(7) {
+      display: none;
+    }
+  }
 </style>

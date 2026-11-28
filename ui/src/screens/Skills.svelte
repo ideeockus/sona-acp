@@ -278,4 +278,11 @@
   .panel + .panel {
     margin-top: 16px;
   }
+  /* A phone keeps what, state and when; the rest is on wider screens. */
+  @media (max-width: 720px) {
+    table :is(th, td):nth-child(3),
+    table :is(th, td):nth-child(4) {
+      display: none;
+    }
+  }
 </style>

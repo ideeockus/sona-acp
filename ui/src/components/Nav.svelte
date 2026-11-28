@@ -16,6 +16,16 @@
     { href: "/tasks", label: "Tasks", top: true },
   ];
 
+  /** On a phone the menu folds into a bar; it opens on demand and closes on the way. */
+  let open = $state(false);
+  $effect(() => {
+    void route.path;
+    open = false;
+  });
+  const here = $derived(
+    route.path === "/settings" ? "Settings" : (items.find((i) => i.label !== "Agents" && current(i.href, i.label))?.label ?? ""),
+  );
+
   function current(href: string, label: string): boolean {
     const path = route.path;
     if (label === "Agents") return false;
@@ -25,12 +35,16 @@
   }
 </script>
 
-<nav aria-label="Main">
-  <a class="brand" href="/">
-    <img src="/logo.png" alt="" width="18" height="18" />
-    <span>sona</span>
-  </a>
-  <div class="items">
+<nav aria-label="Main" class:open>
+  <div class="bar">
+    <a class="brand" href="/">
+      <img src="/logo.png" alt="" width="18" height="18" />
+      <span>sona</span>
+    </a>
+    <span class="here">{here}{#if unread > 0 && here !== "Messages"} <span class="mono small live">· {unread} unread</span>{/if}</span>
+    <button class="text-button menu" aria-expanded={open} aria-controls="menu" onclick={() => (open = !open)}>{open ? "Close" : "Menu"}</button>
+  </div>
+  <div class="items" id="menu">
     {#each items as item (item.label)}
       <a
         href={item.href}
@@ -43,7 +57,7 @@
       </a>
     {/each}
   </div>
-  <div class="bottom">
+  <div class="bottom" id="menu-bottom">
     <a class="top" href="/settings" aria-current={route.path === "/settings" ? "page" : undefined}>Settings</a>
     <span class="mono small muted who">@{session.alias}</span>
   </div>
@@ -102,13 +116,54 @@
   .who {
     padding: 7px 8px;
   }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .here,
+  .menu {
+    display: none;
+  }
+  /* A phone: a bar on top, the menu below it when opened. */
   @media (max-width: 720px) {
     nav {
-      position: static;
+      position: sticky;
+      z-index: 10;
       height: auto;
       flex: 1 1 100%;
+      padding: 12px 16px;
+      gap: 0;
+      background: var(--bg);
       border-right: 0;
       border-bottom: 1px solid var(--line);
+    }
+    .here {
+      display: block;
+      flex: 1;
+      color: var(--muted);
+    }
+    .menu {
+      display: block;
+      font-size: 13px;
+    }
+    .items,
+    .bottom {
+      display: none;
+    }
+    .open .items {
+      display: flex;
+      padding-top: 12px;
+    }
+    .open .bottom {
+      display: flex;
+      margin-top: 12px;
+    }
+    .top,
+    .sub,
+    .who {
+      padding-top: 10px;
+      padding-bottom: 10px;
     }
   }
 </style>

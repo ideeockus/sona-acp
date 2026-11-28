@@ -18,6 +18,14 @@
   const starting = $derived(chain === "new");
 
   const PAGE = 50;
+  /** A phone shows one level at a time: agents, an agent's threads, one thread. */
+  const phone = matchMedia("(max-width: 720px)");
+  let narrow = $state(phone.matches);
+  $effect(() => {
+    const change = (e: MediaQueryListEvent) => (narrow = e.matches);
+    phone.addEventListener("change", change);
+    return () => phone.removeEventListener("change", change);
+  });
   let agents = $state<Agent[]>([]);
   let conversations = $state<Conversation[]>([]);
   let threads = $state<Thread[] | null>(null);
@@ -45,8 +53,9 @@
     now = Date.now();
     if (!alias) return;
     threads = await api.get<Thread[]>(`/conversations/${alias}/threads`);
-    // An agent opens on its latest thread, or on a new one when there is none.
-    if (chain === null) {
+    // An agent opens on its latest thread, or on a new one when there is none; on a
+    // phone it opens on the list of its threads, one level at a time.
+    if (chain === null && !narrow) {
       navigate(`/messages/${alias}/${threads[0]?.chain ?? "new"}`, true);
       return;
     }
@@ -171,7 +180,7 @@
   }
 </script>
 
-<div class="messages">
+<div class="messages" class:at-threads={alias && !chain} class:at-thread={alias && chain}>
   <section class="column agents" aria-label="Agents">
     <div class="column-head"><h1>Messages</h1></div>
     {#each list as a (a)}
@@ -200,6 +209,7 @@
   {#if alias}
     <section class="column threads" aria-label="Threads with {alias}">
       <div class="column-head">
+        <a class="back text-button quiet" href="/messages">← Agents</a>
         <h2 class="agent" style="--hue: {agent?.hue ?? 28}">{alias}</h2>
         <a class="text-button quiet" href="/agents/{alias}">Agent page</a>
       </div>
@@ -228,6 +238,7 @@
 
     <section class="column thread" aria-labelledby="thread-title">
       <header>
+        <a class="back text-button quiet" href="/messages/{alias}">← Threads</a>
         <h2 id="thread-title">{starting ? "New thread" : thread ? title(thread) : ""}</h2>
         {#if thread?.first.task_id}
           <a class="text-button quiet" href="/tasks/{thread.first.task_id}">Task</a>
@@ -415,6 +426,10 @@
     border-right: 0;
   }
   /* Narrow: the columns stack, the thread last. */
+  .back {
+    display: none;
+    white-space: nowrap;
+  }
   @media (max-width: 900px) {
     .messages {
       flex-direction: column;
@@ -424,6 +439,32 @@
       flex: none;
       border-right: 0;
       border-bottom: 1px solid var(--line);
+    }
+  }
+  /* A phone: one level at a time, with the way back. */
+  @media (max-width: 720px) {
+    .back {
+      display: inline;
+    }
+    .messages:not(.at-threads, .at-thread) .threads,
+    .messages:not(.at-threads, .at-thread) .thread,
+    .at-threads .agents,
+    .at-threads .thread,
+    .at-thread .agents,
+    .at-thread .threads {
+      display: none;
+    }
+    .column-head,
+    header {
+      padding: 0 16px;
+    }
+    ol,
+    form {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
+    .row {
+      padding: 12px 16px;
     }
   }
   header {
