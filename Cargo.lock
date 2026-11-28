@@ -381,6 +381,7 @@ dependencies = [
  "async-trait",
  "control-plane-common",
  "rand 0.9.5",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",
