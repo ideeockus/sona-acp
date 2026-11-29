@@ -26,6 +26,11 @@ export default function (pi: ExtensionAPI) {
 }
 
 async function check(event: ToolCallEvent, cwd: string): Promise<unknown> {
+  // The web tools' address or query goes to Journal where a file tool's path does.
+  if (event.toolName === "web_fetch" || event.toolName === "web_search") {
+    const input = event.input as { url?: string; query?: string };
+    return call("POST", "/v1/gateway/check", { tool: event.toolName, path: input.url ?? input.query ?? null });
+  }
   let path: string | undefined;
   const optional = FILE_TOOLS[event.toolName];
   if (optional !== undefined) {

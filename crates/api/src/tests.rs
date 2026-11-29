@@ -12,6 +12,7 @@ use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Sch
 use control_plane_common::skills::{
     GitSkill, ProposedFile, Skill, SkillDetail, SkillLibrary, SkillSource,
 };
+use control_plane_common::web::{FetchRequest, Page, SearchResult, Web};
 use control_plane_common::{Caller, MessageId, Result, Timestamp};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -553,6 +554,26 @@ impl Adapters for NoAdapters {
     }
 }
 
+/// Echoes the address it was asked for.
+struct Echo;
+
+#[async_trait]
+impl Web for Echo {
+    async fn fetch(&self, _: &Caller, request: FetchRequest) -> Result<Page> {
+        Ok(Page {
+            url: request.url,
+            title: None,
+            content: String::new(),
+            total_chars: 0,
+            offset: request.offset,
+            next_offset: None,
+        })
+    }
+    async fn search(&self, _: &Caller, query: &str) -> Result<Vec<SearchResult>> {
+        Err(Error::InvalidInput(format!("searched {query}")))
+    }
+}
+
 fn setup() -> Setup {
     let broker = Arc::new(Broker {
         callers: Mutex::default(),
@@ -578,6 +599,7 @@ fn setup() -> Setup {
         schedules: Arc::new(NoSchedules),
         memory: Arc::new(Forgetful),
         skills: Arc::new(Library),
+        web: Arc::new(Echo),
     });
     Setup {
         app,
@@ -1372,4 +1394,30 @@ async fn an_adapters_credential_is_shown_when_issued() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn pages_and_searches_go_through_the_web_component() {
+    let s = setup();
+    let (status, body) = call(
+        &s.app,
+        Method::POST,
+        "/v1/web/fetch",
+        Some(AGENT),
+        Some(json!({ "url": "https://docs.rs", "offset": 20 })),
+    )
+    .await;
+    assert_eq!(
+        (status, body["url"].as_str(), body["offset"].as_u64()),
+        (StatusCode::OK, Some("https://docs.rs"), Some(20))
+    );
+    let (_, body) = call(
+        &s.app,
+        Method::POST,
+        "/v1/web/search",
+        Some(AGENT),
+        Some(json!({ "query": "serde" })),
+    )
+    .await;
+    assert_eq!(body["detail"], "searched serde");
 }

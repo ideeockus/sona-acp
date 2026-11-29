@@ -1,9 +1,11 @@
-# File Storage's backend (D40, D106): RustFS, S3-compatible, reachable from this host
-# only. The control plane is the one client; agents never talk to it.
+# The control plane's sidecar services, reachable from this host only; agents never
+# talk to them. RustFS behind File Storage (D40, D106), SearXNG behind web_search (D114).
 #
-# The keys come from the environment, the same two the control plane reads:
+# Secrets come from the environment: the two S3 keys the control plane reads too, and
+# SearXNG's own secret.
 #
-#   SONA_S3_ACCESS_KEY=… SONA_S3_SECRET_KEY=… docker compose -f deploy/compose.yaml up -d
+#   SONA_S3_ACCESS_KEY=… SONA_S3_SECRET_KEY=… SONA_SEARXNG_SECRET=… \
+#     docker compose -f deploy/compose.yaml up -d
 #
 # Without them RustFS would start with its built-in default keys, so compose refuses.
 
@@ -19,6 +21,17 @@ services:
       RUSTFS_VOLUMES: /data
     volumes:
       - rustfs-data:/data
+
+  # Search behind web_search (D114), asked by the control plane alone.
+  searxng:
+    image: searxng/searxng:2026.11.14-a7128d5d1@sha256:eb8b09ffa83aebbe8b8d3ded23cfd224b2d3b01db4f3af9eb03876ef6def6dda
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SONA_SEARXNG_PORT:-8888}:8080"
+    environment:
+      SEARXNG_SECRET: ${SONA_SEARXNG_SECRET:?set SONA_SEARXNG_SECRET}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
 
 volumes:
   rustfs-data:

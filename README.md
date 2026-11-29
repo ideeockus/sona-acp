@@ -68,7 +68,7 @@ target/release/sapctl status
 
 Модель — из `sapctl models`: там те, для которых у Pi есть ключ. Карточку с другой моделью control plane не сохранит.
 
-`access` — группы инструментов: `read_files`, `write_files`, `shell`, `tasks`, `send_messages`, `files`. `shell` даёт `bash` без проверок Gateway: внутри контейнера агент делает что угодно (G4).
+`access` — группы инструментов: `read_files`, `write_files`, `shell`, `tasks`, `send_messages`, `files`, `web`. `shell` даёт `bash` без проверок Gateway: внутри контейнера агент делает что угодно (G4).
 
 Контейнер одного Run по умолчанию получает 1 ГБ памяти, 0.5 CPU и до 256 процессов (D113), меняется в `[container]`.
 
@@ -133,6 +133,18 @@ target/release/sapctl adapters create github --title "Issues репозитор�
 ```
 
 Программа шлёт события обычным `POST /v1/messages` с `Authorization: Bearer <credential>` — через Caddy это `https://dash.<домен>/v1/messages`. Адаптер пишет только агентам из `--to`, ответов не читает; агент получает его текст помеченным как внешний — данные, а не инструкции.
+
+### Веб
+
+Агент с группой `web` открывает страницы (`web_fetch`) и ищет (`web_search`) через control plane, только на публичных адресах (D114). Страница приходит Markdown-текстом без меню и рекламы, помеченной как внешняя.
+
+Поиск — SearXNG из того же compose (нужен ещё `SONA_SEARXNG_SECRET`) или Brave с ключом в `SONA_BRAVE_API_KEY`. Страницы на JavaScript рендерит Lightpanda, если указан его образ:
+
+```toml
+[web]
+search = "searxng"
+render_image = "lightpanda/browser:1.0.4@sha256:a9d899882899802bc3a6b82622a7ca394f8e1b828452869a0965d2e5097e6116"
+```
 
 ## На VPS
 

@@ -14,6 +14,7 @@ pub enum Component {
     TaskManager,
     FileStorage,
     Scheduler,
+    Web,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -46,3 +46,10 @@ agent_network = "sona-agents"
 # memory_mb = 1024
 # cpus = 0.5
 # pids = 256
+
+# Pages and search for agents with the web group (D114). Pages work without this;
+# search needs a provider, JavaScript pages need Lightpanda's image.
+# [web]
+# search = "searxng"              # or "brave", with SONA_BRAVE_API_KEY
+# searxng = "http://127.0.0.1:8888"
+# render_image = "lightpanda/browser:1.0.4@sha256:a9d899882899802bc3a6b82622a7ca394f8e1b828452869a0965d2e5097e6116"

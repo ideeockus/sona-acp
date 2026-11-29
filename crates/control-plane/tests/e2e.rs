@@ -648,8 +648,10 @@ impl RustFs {
         let up = Command::new("docker")
             .args(["compose", "-p", Self::PROJECT, "-f"])
             .arg(&compose)
-            .args(["up", "-d", "--wait"])
+            .args(["up", "-d", "--wait", "rustfs"])
             .env("SONA_S3_PORT", port.to_string())
+            // Compose reads every service's variables, SearXNG's too.
+            .env("SONA_SEARXNG_SECRET", "e2e")
             .env("SONA_S3_ACCESS_KEY", &keys.0)
             .env("SONA_S3_SECRET_KEY", &keys.1)
             .output()
@@ -694,6 +696,7 @@ impl Drop for RustFs {
             .args(["compose", "-p", Self::PROJECT, "-f"])
             .arg(&compose)
             .args(["down", "-v"])
+            .env("SONA_SEARXNG_SECRET", "e2e")
             .env("SONA_S3_ACCESS_KEY", &self.keys.0)
             .env("SONA_S3_SECRET_KEY", &self.keys.1)
             .output();

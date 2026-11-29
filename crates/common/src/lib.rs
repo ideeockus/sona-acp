@@ -21,6 +21,7 @@ pub mod schedules;
 pub mod skills;
 pub mod status;
 pub mod tasks;
+pub mod web;
 
 pub use alias::{Alias, InvalidAlias};
 pub use caller::Caller;

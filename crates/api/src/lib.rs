@@ -31,6 +31,7 @@ use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Sch
 use control_plane_common::skills::{GitSkill, ProposedFile, Skill, SkillDetail, SkillLibrary};
 use control_plane_common::status::{AgentStatus, Status};
 use control_plane_common::tasks::{NewTask, Task, TaskManager, TaskStatus, TaskUpdate, TaskView};
+use control_plane_common::web::{FetchRequest, Page, SearchResult, Web};
 use control_plane_common::{
     Alias, Caller, CorrelationId, Error, FileId, MemoryId, MessageId, RunId, ScheduleId,
     SessionKey, TaskId, Timestamp,
@@ -54,6 +55,7 @@ pub struct Services {
     pub schedules: Arc<dyn Schedules>,
     pub memory: Arc<dyn AgentMemory>,
     pub skills: Arc<dyn SkillLibrary>,
+    pub web: Arc<dyn Web>,
 }
 
 type Shared = State<Arc<Services>>;
@@ -110,6 +112,8 @@ pub fn router(services: Services) -> Router {
             "/v1/agents/{alias}/memory/{id}",
             axum::routing::delete(forget),
         )
+        .route("/v1/web/fetch", post(web_fetch))
+        .route("/v1/web/search", post(web_search))
         .route("/v1/adapters", post(create_adapter).get(list_adapters))
         .route(
             "/v1/adapters/{alias}",
@@ -619,6 +623,28 @@ async fn delete_schedule(
     let id: ScheduleId = parse(&id)?;
     s.schedules.delete_schedule(&caller, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A page as text, through the control plane and to public addresses only (D114).
+async fn web_fetch(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Body(request): Body<FetchRequest>,
+) -> Reply<Page> {
+    Ok(Json(s.web.fetch(&caller, request).await?))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    query: String,
+}
+
+async fn web_search(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Body(search): Body<SearchQuery>,
+) -> Reply<Vec<SearchResult>> {
+    Ok(Json(s.web.search(&caller, &search.query).await?))
 }
 
 /// An adapter's credential, shown once (D71).

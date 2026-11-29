@@ -41,6 +41,33 @@ pub struct Config {
     pub storage: Option<Storage>,
     #[serde(default)]
     pub container: Container,
+    #[serde(default)]
+    pub web: Web,
+}
+
+/// `[web]`: pages and search for agents (D114). Pages work without it; search and
+/// JavaScript rendering are on when configured.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Web {
+    pub search: Option<SearchKind>,
+    /// SearXNG from deploy/compose.yaml, when `search = "searxng"`.
+    #[serde(default = "default_searxng")]
+    pub searxng: String,
+    /// Lightpanda's image, pinned by digest; JavaScript rendering is off without it.
+    pub render_image: Option<String>,
+}
+
+/// Brave's key comes from `SONA_BRAVE_API_KEY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchKind {
+    Searxng,
+    Brave,
+}
+
+fn default_searxng() -> String {
+    "http://127.0.0.1:8888".to_owned()
 }
 
 /// `[container]`: what one Run's container may take of the host (D113), each key

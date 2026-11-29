@@ -22,6 +22,7 @@ control-plane-scheduler.workspace = true
 control-plane-skills.workspace = true
 control-plane-task-manager.workspace = true
 control-plane-tool-gateway.workspace = true
+control-plane-web.workspace = true
 serde.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }

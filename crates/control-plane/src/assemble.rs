@@ -3,7 +3,7 @@
 //! The order is the order of dependencies: Registry and Journal first, then those
 //! that ask them, the background loops last.
 
-use crate::config::{Config, Storage};
+use crate::config::{Config, SearchKind, Storage};
 use crate::{Failure, database};
 use control_plane_agent_journal::{Clock, FileJournal};
 use control_plane_agent_memory::SqliteMemory;
@@ -22,6 +22,8 @@ use control_plane_scheduler::SqliteScheduler;
 use control_plane_skills::SqliteSkills;
 use control_plane_task_manager::SqliteTaskManager;
 use control_plane_tool_gateway::Gateway;
+use control_plane_web::{Brave, HttpWeb, RenderConfig, Renderer, SearXng, SearchProvider};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +68,12 @@ pub async fn assemble(config: Config) -> Result<Services, Failure> {
         Arc::new(SqliteSkills::new(database(&data, "skills").await?, data.join("skills")).await?);
     let memory =
         Arc::new(SqliteMemory::new(database(&data, "memory").await?, registry.clone()).await?);
+    let web = Arc::new(HttpWeb::new(
+        registry.clone(),
+        journal.clone(),
+        search_provider(config.web.search, &config.web.searxng)?,
+        renderer(&config).await?,
+    )?);
 
     let runtime = runtime(
         config,
@@ -104,6 +112,50 @@ pub async fn assemble(config: Config) -> Result<Services, Failure> {
         schedules,
         memory,
         skills,
+        web,
+    })
+}
+
+/// Lightpanda for pages that need JavaScript, when `[web]` names its image. Its proxy
+/// listens next to the API, one port up, and the browser reaches it the way agents
+/// reach the API (D88).
+async fn renderer(config: &Config) -> Result<Option<Renderer>, Failure> {
+    let Some(image) = config.web.render_image.clone() else {
+        return Ok(None);
+    };
+    let listen = SocketAddr::new(config.listen.ip(), config.listen.port() + 1);
+    let host = host_of(&config.api_url).ok_or("api_url has no host")?;
+    Ok(Some(
+        Renderer::start(RenderConfig {
+            image,
+            network: config.agent_network.clone(),
+            listen,
+            reach: format!("{host}:{}", listen.port()),
+        })
+        .await?,
+    ))
+}
+
+/// The host of an `http://host:port/...` address, brackets of an IPv6 one kept.
+fn host_of(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split('/').next()?;
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => &authority[..v6.find(']')? + 2],
+        None => authority.split(':').next()?,
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+/// The search behind web_search, as `[web]` names it.
+fn search_provider(
+    kind: Option<SearchKind>,
+    searxng: &str,
+) -> Result<Option<Arc<dyn SearchProvider>>, Failure> {
+    Ok(match kind {
+        None => None,
+        Some(SearchKind::Searxng) => Some(Arc::new(SearXng::new(searxng)?)),
+        Some(SearchKind::Brave) => Some(Arc::new(Brave::new(required_env("SONA_BRAVE_API_KEY")?)?)),
     })
 }
 

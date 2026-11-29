@@ -26,8 +26,12 @@ control-plane-scheduler = { path = "crates/scheduler" }
 control-plane-skills = { path = "crates/skills" }
 control-plane-task-manager = { path = "crates/task-manager" }
 control-plane-test-support = { path = "crates/test-support" }
+control-plane-web = { path = "crates/web" }
 control-plane-tool-gateway = { path = "crates/tool-gateway" }
 flate2 = "1"
+dom_smoothie = "0.19"
+htmd = "0.5"
+encoding_rs = "0.8"
 http-body-util = "0.1"
 jiff = { version = "0.2", features = ["serde"] }
 rand = "0.9"

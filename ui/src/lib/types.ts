@@ -16,7 +16,7 @@ export interface SessionInfo {
   expires_at: Time | null;
 }
 
-export type Access = "read_files" | "write_files" | "shell" | "tasks" | "send_messages" | "files";
+export type Access = "read_files" | "write_files" | "shell" | "tasks" | "send_messages" | "files" | "web";
 export type AgentState = "active" | "disabled";
 
 /** A model Pi has a key for (D104); prices are dollars per million tokens. */

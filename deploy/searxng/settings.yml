@@ -1,0 +1,15 @@
+# SearXNG behind web_search (D114): a private instance only the control plane asks.
+# The defaults stay; JSON answers are turned on, the bot limiter off.
+use_default_settings: true
+
+server:
+  # Overridden by SEARXNG_SECRET from compose; never a value of its own here.
+  secret_key: "set-by-environment"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+search:
+  formats:
+    - html
+    - json
