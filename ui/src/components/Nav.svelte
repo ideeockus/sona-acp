@@ -4,16 +4,21 @@
 
   let { unread }: { unread: number } = $props();
 
-  // Storage and Integrations come later: no data, no item.
+  // Storage comes later: no data, no item. A group's heading only groups.
+  const GROUPS = ["Agents", "Integrations"];
   const items = [
     { href: "/", label: "Overview", top: true },
     { href: "/triggers", label: "Triggers", top: true },
     { href: "/agents", label: "Agents", top: true },
     { href: "/agents", label: "Registry" },
-    { href: "/skills", label: "Skills" },
+    { href: "/team", label: "Team" },
     { href: "/messages", label: "Messages" },
     { href: "/journal", label: "Journal" },
     { href: "/tasks", label: "Tasks", top: true },
+    { href: "/skills", label: "Integrations", top: true },
+    { href: "/skills", label: "Skills" },
+    { href: "/adapters", label: "Adapters" },
+    { href: "/models", label: "Models" },
   ];
 
   /** On a phone the menu folds into a bar; it opens on demand and closes on the way. */
@@ -23,12 +28,12 @@
     open = false;
   });
   const here = $derived(
-    route.path === "/settings" ? "Settings" : (items.find((i) => i.label !== "Agents" && current(i.href, i.label))?.label ?? ""),
+    route.path === "/settings" ? "Settings" : (items.find((i) => !GROUPS.includes(i.label) && current(i.href, i.label))?.label ?? ""),
   );
 
   function current(href: string, label: string): boolean {
     const path = route.path;
-    if (label === "Agents") return false;
+    if (GROUPS.includes(label)) return false;
     if (href === "/") return path === "/";
     if (label === "Registry") return path.startsWith("/agents") || path.startsWith("/runs");
     return path.startsWith(href);

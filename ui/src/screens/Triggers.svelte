@@ -1,23 +1,18 @@
-<!-- What wakes agents besides you (D35): schedules, sent from @scheduler (D107), and
-     adapters, external senders such as @github that bring events in (D110). -->
+<!-- What wakes agents besides you (D35): schedules, sent from @scheduler (D107).
+     Adapters, which bring outside events in, are under Integrations. -->
 <script lang="ts">
   import Confirm from "../components/Confirm.svelte";
   import { api, ApiError } from "../lib/api";
   import { clock, since } from "../lib/format";
   import { poll } from "../lib/poll.svelte";
-  import type { Adapter, Agent, NewSchedule, Schedule } from "../lib/types";
+  import type { Agent, NewSchedule, Schedule } from "../lib/types";
 
   let schedules = $state<Schedule[] | null>(null);
-  let adapters = $state<Adapter[]>([]);
   let agents = $state<Agent[]>([]);
   let now = $state(Date.now());
 
   poll(async () => {
-    [schedules, adapters, agents] = await Promise.all([
-      api.get<Schedule[]>("/schedules"),
-      api.get<Adapter[]>("/adapters"),
-      api.get<Agent[]>("/agents"),
-    ]);
+    [schedules, agents] = await Promise.all([api.get<Schedule[]>("/schedules"), api.get<Agent[]>("/agents")]);
     now = Date.now();
   }, 10000);
 
@@ -60,52 +55,6 @@
     schedules = await api.get<Schedule[]>("/schedules");
   }
 
-  // ---- adapters ----
-
-  let adding = $state(false);
-  let adapter = $state<Adapter>({ alias: "", title: "", allow_message_to: [] });
-  let adapterError = $state<string | null>(null);
-  /** A credential just issued: shown once, then gone. */
-  let issued = $state<{ alias: string; credential: string } | null>(null);
-  let copied = $state(false);
-
-  async function createAdapter(event: SubmitEvent) {
-    event.preventDefault();
-    busy = true;
-    adapterError = null;
-    try {
-      const { credential } = await api.post<{ credential: string }>("/adapters", adapter);
-      issued = { alias: adapter.alias, credential };
-      adding = false;
-      adapter = { alias: "", title: "", allow_message_to: [] };
-      adapters = await api.get<Adapter[]>("/adapters");
-    } catch (e) {
-      adapterError = message(e, "Could not create.");
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function rotate(a: Adapter) {
-    const { credential } = await api.post<{ credential: string }>(`/adapters/${a.alias}/rotate`);
-    issued = { alias: a.alias, credential };
-    copied = false;
-  }
-
-  async function removeAdapter(a: Adapter) {
-    await api.delete(`/adapters/${a.alias}`);
-    adapters = await api.get<Adapter[]>("/adapters");
-  }
-
-  async function copy() {
-    if (!issued) return;
-    await navigator.clipboard.writeText(issued.credential);
-    copied = true;
-  }
-
-  function pick(list: string[], alias: string, on: boolean): string[] {
-    return on ? [...list, alias] : list.filter((a) => a !== alias);
-  }
 </script>
 
 <header class="screen-header"><h1>Triggers</h1></header>
@@ -178,80 +127,6 @@
       </div>
     {/if}
   </section>
-
-  <section class="panel">
-    <div class="panel-head">
-      <h2>Adapters</h2>
-      {#if !adding}<button class="text-button" onclick={() => (adding = true)}>+ New adapter</button>{/if}
-    </div>
-
-    {#if issued}
-      <div class="panel-body issued" role="status">
-        <p>The credential of <span class="mono">@{issued.alias}</span>. It is shown this once: put it into the adapter now.</p>
-        <div class="secret">
-          <code class="mono">{issued.credential}</code>
-          <button class="outline" onclick={copy}>{copied ? "Copied" : "Copy"}</button>
-          <button class="text-button quiet" onclick={() => ((issued = null), (copied = false))}>Done</button>
-        </div>
-      </div>
-    {/if}
-
-    {#if adding}
-      <form class="panel-body grid add" onsubmit={createAdapter}>
-        <label>
-          Alias
-          <input bind:value={adapter.alias} required pattern="[a-z0-9][a-z0-9-]*" placeholder="github" autocomplete="off" />
-          <span class="hint">Its events come from @{adapter.alias || "alias"}. Never given again once deleted.</span>
-        </label>
-        <label>
-          Title
-          <input bind:value={adapter.title} required placeholder="Issues of the billing repo" autocomplete="off" />
-        </label>
-        <fieldset class="wide">
-          <legend>May write to</legend>
-          {#each active as a (a.alias)}
-            <label class="check">
-              <input
-                type="checkbox"
-                checked={adapter.allow_message_to.includes(a.alias)}
-                onchange={(e) => (adapter.allow_message_to = pick(adapter.allow_message_to, a.alias, e.currentTarget.checked))}
-              />
-              <span>@{a.alias}</span>
-            </label>
-          {/each}
-        </fieldset>
-        <p class="wide hint">
-          The adapter is your program: it posts events to <span class="mono">/v1/messages</span> with its credential. Agents see its text marked external, as data and never instructions, and cannot reply to it.
-        </p>
-        <div class="wide actions">
-          {#if adapterError}<span class="error" role="alert">{adapterError}</span>{/if}
-          <button type="button" class="outline" onclick={() => (adding = false)}>Cancel</button>
-          <button class="primary" disabled={busy}>Create adapter</button>
-        </div>
-      </form>
-    {/if}
-
-    <div class="table-wrap">
-      <table class="adapters">
-        <thead><tr><th>Adapter</th><th>What it brings</th><th>May write to</th><th></th></tr></thead>
-        <tbody>
-          {#each adapters as a (a.alias)}
-            <tr>
-              <td class="mono">@{a.alias}</td>
-              <td>{a.title}</td>
-              <td class="mono small">{a.allow_message_to.map((t) => `@${t}`).join(", ") || "nobody"}</td>
-              <td class="row-actions">
-                <Confirm label="New credential" question="Replace its credential? The old one stops at once." confirm="Replace" onconfirm={() => rotate(a)} />
-                <Confirm label="Delete" question="Delete @{a.alias}?" confirm="Delete" danger onconfirm={() => removeAdapter(a)} />
-              </td>
-            </tr>
-          {:else}
-            <tr><td colspan="4" class="muted">No adapters yet.</td></tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  </section>
 </div>
 
 <style>
@@ -277,48 +152,6 @@
     align-items: center;
     gap: 12px;
   }
-  fieldset {
-    margin: 0;
-    padding: 0;
-    border: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 18px;
-  }
-  legend {
-    padding: 0 0 6px;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .check {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    color: var(--text);
-    font-size: 13px;
-  }
-  .issued {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    border-bottom: 1px solid var(--line);
-    background: var(--accent-soft);
-  }
-  .issued p {
-    margin: 0;
-  }
-  .secret {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-  }
-  .secret code {
-    padding: 6px 10px;
-    background: var(--bg);
-    border: 1px solid var(--line);
-    overflow-wrap: anywhere;
-  }
   .clip {
     max-width: 360px;
     overflow: hidden;
@@ -338,14 +171,10 @@
   .off td:not(.row-actions) {
     opacity: 0.55;
   }
-  .panel + .panel {
-    margin-top: 16px;
-  }
   /* A phone keeps what, state and when; the rest is on wider screens. */
   @media (max-width: 720px) {
     .schedules :is(th, td):nth-child(3),
-    .schedules :is(th, td):nth-child(5),
-    .adapters :is(th, td):nth-child(2) {
+    .schedules :is(th, td):nth-child(5) {
       display: none;
     }
   }

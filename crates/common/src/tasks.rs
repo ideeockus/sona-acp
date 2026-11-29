@@ -36,7 +36,6 @@ pub struct NewTask {
     pub context: String,
     pub parent_id: Option<TaskId>,
     pub assignee: Option<Alias>,
-    pub members: Vec<Alias>,
     pub deadline: Option<Timestamp>,
 }
 
@@ -51,8 +50,8 @@ pub struct Task {
     pub parent_id: Option<TaskId>,
     /// The one who moves the task forward.
     pub assignee: Option<Alias>,
-    /// Others working on it.
-    pub members: Vec<Alias>,
+    /// The other agents who took part: wrote or were written to in the task (D123).
+    pub participants: Vec<Alias>,
     pub deadline: Option<Timestamp>,
     pub result: Option<TaskResult>,
     /// The chain the task was created in: an agent's Run, or none for the operator.
@@ -61,11 +60,11 @@ pub struct Task {
 }
 
 impl Task {
-    /// Creator, assignee and members (D72).
+    /// Creator, assignee and those who took part (D72, D123).
     pub fn is_participant(&self, alias: &Alias) -> bool {
         &self.creator == alias
             || self.assignee.as_ref() == Some(alias)
-            || self.members.contains(alias)
+            || self.participants.contains(alias)
     }
 }
 
@@ -118,11 +117,15 @@ pub trait TaskManager: Send + Sync {
     async fn list_tasks(&self, caller: &Caller, status: Option<TaskStatus>) -> Result<Vec<Task>>;
 }
 
-/// What Broker asks before it files a message under a task: any agent may write in a
-/// task it knows the id of, but the task must exist (D122).
+/// What Broker tells Task Manager about messages under a task: any agent may write in
+/// a task it knows the id of, but the task must exist (D122), and whoever writes or is
+/// written to there takes part in it from then on (D123).
 #[async_trait]
 pub trait TaskDirectory: Send + Sync {
     async fn exists(&self, id: TaskId) -> Result<bool>;
+
+    /// Adds those not on the task yet to its participants.
+    async fn took_part(&self, id: TaskId, agents: &[Alias]) -> Result<()>;
 }
 
 #[cfg(test)]

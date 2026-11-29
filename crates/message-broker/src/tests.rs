@@ -116,6 +116,7 @@ struct Setup {
     directory: Arc<Directory>,
     journal: Arc<Recorded>,
     files: Arc<Files>,
+    tasks: Arc<Tasks>,
     subscription: Mutex<Notifications>,
 }
 
@@ -147,8 +148,9 @@ fn card(name: &str, allow_message_to: &[&str]) -> AgentCard {
     }
 }
 
-/// Every task exists, except `missing_task()`.
-struct Tasks;
+/// Every task exists, except `missing_task()`; remembers who took part where.
+#[derive(Default)]
+struct Tasks(Mutex<Vec<(TaskId, Alias)>>);
 
 fn missing_task() -> TaskId {
     "01900000-0000-7000-8000-000000000000".parse().unwrap()
@@ -158,6 +160,11 @@ fn missing_task() -> TaskId {
 impl TaskDirectory for Tasks {
     async fn exists(&self, id: TaskId) -> Result<bool> {
         Ok(id != missing_task())
+    }
+    async fn took_part(&self, id: TaskId, agents: &[Alias]) -> Result<()> {
+        let mut seen = self.0.lock().unwrap();
+        seen.extend(agents.iter().map(|a| (id, a.clone())));
+        Ok(())
     }
 }
 
@@ -176,13 +183,14 @@ async fn setup_on(pool: SqlitePool) -> Setup {
     ));
     let journal = Arc::new(Recorded::default());
     let files = Arc::new(Files::default());
+    let tasks = Arc::new(Tasks::default());
     let broker = SqliteBroker::new(
         pool,
         directory.clone(),
         Arc::new(OneAdapter),
         Arc::new(OneActiveToken),
         files.clone(),
-        Arc::new(Tasks),
+        tasks.clone(),
         journal.clone(),
     )
     .await
@@ -193,6 +201,7 @@ async fn setup_on(pool: SqlitePool) -> Setup {
         directory,
         journal,
         files,
+        tasks,
         subscription,
     }
 }
@@ -1217,14 +1226,27 @@ async fn nobody_writes_to_senders_that_read_nothing() {
 }
 
 #[tokio::test]
-async fn anyone_writes_in_a_task_that_exists() {
+async fn anyone_writes_in_a_task_that_exists_and_takes_part() {
     let s = setup().await;
     let coder = agent("coder", CorrelationId::new());
-    // Not a participant check: the fake knows no participants, only missing tasks.
+    let task = TaskId::new();
     s.broker
-        .send(&coder, to("manager", "on it", Some(TaskId::new())))
+        .send(&coder, to("manager", "on it", Some(task)))
         .await
         .unwrap();
+    s.broker
+        .send(&operator(), to("coder", "thanks", Some(task)))
+        .await
+        .unwrap();
+    // Both sides of an agent's message, and the agent the operator wrote to.
+    assert_eq!(
+        *s.tasks.0.lock().unwrap(),
+        [
+            (task, alias("manager")),
+            (task, alias("coder")),
+            (task, alias("coder"))
+        ]
+    );
     assert!(matches!(
         s.broker
             .send(&coder, to("manager", "made up", Some(missing_task())))

@@ -4,6 +4,7 @@
   import Confirm from "../components/Confirm.svelte";
   import { api, ApiError } from "../lib/api";
   import { bytes, clock, dollars, since } from "../lib/format";
+  import { markdown } from "../lib/markdown";
   import { poll } from "../lib/poll.svelte";
   import { took } from "../lib/runs";
   import { statusLabel } from "../lib/tasks";
@@ -117,15 +118,29 @@
         </section>
       {/if}
 
+      {#if task.result}
+        <!-- What the agents wrote: Markdown, raw HTML stays text. -->
+        <section class="panel result">
+          <div class="panel-head"><h2>Result</h2></div>
+          <div class="panel-body md">{@html markdown(task.result.text)}</div>
+          {#if task.result.links.length}
+            <ul class="panel-body links">
+              {#each task.result.links as link (link)}
+                <li class="mono small">
+                  {#if /^https?:\/\//.test(link)}<a href={link} target="_blank" rel="noopener noreferrer">{link} ↗</a>{:else}{link}{/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      {/if}
+
       <section class="panel">
-        <div class="panel-head"><h2>Context</h2></div>
-        <p class="panel-body pre">{task.context || "—"}</p>
-        {#if task.result}
-          <div class="panel-head sub"><h2>Result</h2></div>
-          <div class="panel-body">
-            <p class="pre">{task.result.text}</p>
-            {#each task.result.links as link (link)}<p class="mono small muted">{link}</p>{/each}
-          </div>
+        <div class="panel-head"><h2>Context</h2><span class="mono small muted">by @{task.creator}</span></div>
+        {#if task.context}
+          <div class="panel-body md">{@html markdown(task.context)}</div>
+        {:else}
+          <p class="panel-body muted">No context given.</p>
         {/if}
       </section>
 
@@ -192,7 +207,8 @@
       <div class="panel-head"><h2>Details</h2></div>
       <dl class="panel-body">
         <dt>Assignee</dt><dd class="mono">{task.assignee ? `@${task.assignee}` : "—"}</dd>
-        <dt>Members</dt><dd class="mono">{task.members.length ? task.members.map((m) => `@${m}`).join(", ") : "—"}</dd>
+        <dt>Took part</dt>
+        <dd class="mono">{task.participants.length ? task.participants.map((m) => `@${m}`).join(", ") : "nobody else yet"}</dd>
         <dt>Created</dt><dd class="mono">{clock(task.created_at)} by @{task.creator}</dd>
         {#if task.deadline}<dt>Deadline</dt><dd class="mono">{clock(task.deadline)} · {since(task.deadline, now)}</dd>{/if}
         {#if task.parent_id}<dt>Parent</dt><dd class="mono"><a href="/tasks/{task.parent_id}">task</a></dd>{/if}
@@ -225,8 +241,16 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .sub {
-    border-top: 1px solid var(--line);
+  .result {
+    border-color: var(--line-strong);
+  }
+  .links {
+    margin: 0;
+    padding-top: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
   form {
     display: flex;

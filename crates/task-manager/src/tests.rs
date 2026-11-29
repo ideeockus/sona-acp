@@ -76,23 +76,27 @@ fn operator() -> Caller {
     }
 }
 
-/// Created by `@manager`, assigned to `@coder`, with `@tester` as a member.
+/// Created by `@manager`, assigned to `@coder`; `@tester` took part.
 fn new_task() -> NewTask {
     NewTask {
         title: "Parse config".to_owned(),
         context: "Use TOML.".to_owned(),
         parent_id: None,
         assignee: Some(alias("coder")),
-        members: vec![alias("tester")],
         deadline: None,
     }
 }
 
 async fn created(manager: &SqliteTaskManager) -> Task {
-    manager
+    let task = manager
         .create_task(&agent("manager"), new_task())
         .await
-        .unwrap()
+        .unwrap();
+    manager
+        .took_part(task.id, &[alias("tester")])
+        .await
+        .unwrap();
+    manager.get_task(&operator(), task.id).await.unwrap().task
 }
 
 fn status(to: TaskStatus) -> TaskUpdate {
@@ -318,10 +322,10 @@ async fn subtask_needs_a_visible_parent() {
 }
 
 #[tokio::test]
-async fn assignee_and_members_must_be_agents() {
+async fn the_assignee_must_be_an_agent() {
     let m = manager().await;
     let mut task = new_task();
-    task.members.push(alias("ghost"));
+    task.assignee = Some(alias("ghost"));
     assert!(matches!(
         m.create_task(&agent("manager"), task).await,
         Err(Error::NotFound(_))
@@ -329,7 +333,32 @@ async fn assignee_and_members_must_be_agents() {
 }
 
 #[tokio::test]
-async fn adapters_are_not_supported_yet() {
+async fn whoever_takes_part_is_named_once() {
+    let m = manager().await;
+    let task = created(&m).await;
+    // The creator and assignee are on it already; tester is named once however often.
+    m.took_part(
+        task.id,
+        &[
+            alias("manager"),
+            alias("coder"),
+            alias("tester"),
+            alias("stranger"),
+        ],
+    )
+    .await
+    .unwrap();
+    m.took_part(task.id, &[alias("stranger")]).await.unwrap();
+    let view = m.get_task(&agent("stranger"), task.id).await.unwrap();
+    assert_eq!(view.task.participants, [alias("tester"), alias("stranger")]);
+    assert!(matches!(
+        m.took_part(TaskId::new(), &[alias("coder")]).await,
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn adapters_do_not_create_tasks() {
     let m = manager().await;
     let adapter = Caller::Adapter {
         alias: alias("gitlab"),

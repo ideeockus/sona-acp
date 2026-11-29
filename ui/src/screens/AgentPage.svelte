@@ -8,7 +8,7 @@
   import { poll } from "../lib/poll.svelte";
   import { navigate } from "../lib/router.svelte";
   import { spendSince, startOfToday, took } from "../lib/runs";
-  import type { Agent, AgentVersion, MemoryRecord, RunRecord, Skill, Status, Task } from "../lib/types";
+  import type { Agent, AgentVersion, MemoryRecord, RunRecord, Skill, Status, Task, Thread } from "../lib/types";
 
   let { alias }: { alias: string } = $props();
 
@@ -19,12 +19,13 @@
   let status = $state<Status | null>(null);
   let memory = $state<MemoryRecord[]>([]);
   let library = $state<Skill[]>([]);
+  let threads = $state<Thread[]>([]);
   let missing = $state(false);
   let now = $state(Date.now());
 
   poll(async () => {
     try {
-      [agent, versions, runs, tasks, status, memory, library] = await Promise.all([
+      [agent, versions, runs, tasks, status, memory, library, threads] = await Promise.all([
         api.get<Agent>(`/agents/${alias}`),
         api.get<AgentVersion[]>(`/agents/${alias}/versions`),
         api.get<RunRecord[]>(`/runs?agent=${alias}`),
@@ -32,6 +33,7 @@
         api.get<Status>("/status"),
         api.get<MemoryRecord[]>(`/agents/${alias}/memory`),
         api.get<Skill[]>("/skills"),
+        api.get<Thread[]>(`/conversations/${alias}/threads`),
       ]);
       now = Date.now();
     } catch (e) {
@@ -51,10 +53,15 @@
   const week = $derived(spendSince(runs, now - 7 * 86_400_000));
   const today = $derived(spendSince(runs, startOfToday()));
   const theirs = $derived(
-    tasks.filter((t) => t.assignee === alias || t.members.includes(alias) || t.creator === alias),
+    tasks.filter((t) => t.assignee === alias || t.participants.includes(alias) || t.creator === alias),
   );
-  const titleOf = (session: string) => tasks.find((t) => `task-${t.id}` === session)?.title;
-  const role = (t: Task) => (t.assignee === alias ? "assignee" : t.creator === alias ? "creator" : "member");
+  /** What a Run was about: its task, or the thread with the operator it was in. */
+  function about(session: string): string | undefined {
+    if (session.startsWith("task-")) return tasks.find((t) => `task-${t.id}` === session)?.title;
+    const first = threads.find((t) => `chain-${t.chain}` === session)?.first;
+    return first ? (first.subject ?? firstLine(first.body)) : undefined;
+  }
+  const role = (t: Task) => (t.assignee === alias ? "assignee" : t.creator === alias ? "creator" : "took part");
 
   async function setEnabled(enabled: boolean) {
     await api.post(`/agents/${alias}/${enabled ? "enable" : "disable"}`);
@@ -101,16 +108,18 @@
       <section class="panel">
         <div class="panel-head"><h2>Runs</h2><a class="mono small muted" href="/journal?agent={alias}">Journal</a></div>
         <div class="table-wrap">
-          <table>
+          <table class="compact">
             <thead><tr><th>Started</th><th>About</th><th>Took</th><th>Outcome</th><th>Cost</th></tr></thead>
             <tbody class="mono">
               {#each runs as run (run.run_id)}
                 <tr class="link" onclick={() => navigate(`/runs/${run.run_id}`)}>
-                  <td><a href="/runs/{run.run_id}">{clock(run.started_at)}</a></td>
-                  <td class="about">{titleOf(run.session) ?? sessionLabel(run.session)}</td>
+                  <td class="when"><a href="/runs/{run.run_id}">{clock(run.started_at)}</a></td>
+                  <td class="about">
+                    {#if about(run.session)}<span class="plain" title={about(run.session)}>{about(run.session)}</span>{:else}<span class="muted">{sessionLabel(run.session)}</span>{/if}
+                  </td>
                   <td>{took(run, now)}</td>
                   <td class:live={run.outcome === "running"} class:failed={run.outcome === "error"} class:muted={run.outcome === "stopped"} title={run.reason ?? undefined}>
-                    {run.outcome}{#if run.reason} · {firstLine(run.reason)}{/if}
+                    {run.outcome}
                   </td>
                   <td>{dollars(run.usage.cost_micros)}</td>
                 </tr>
@@ -162,13 +171,13 @@
         <dt>Model</dt>
         <dd class="mono">{agent.model.provider}/{agent.model.id}</dd>
         <dt>Access</dt>
-        <dd>{#each agent.access as a}<span class="chip">{accessLabel(a)}</span>{:else}<span class="muted">Only its own messages</span>{/each}</dd>
+        <dd class="tags">{#each agent.access as a (a)}<span class="tag">{accessLabel(a)}</span>{:else}<span class="muted">Only its own messages</span>{/each}</dd>
         {#if agent.skills.length}
           <dt>Skills</dt>
-          <dd>
+          <dd class="tags">
             {#each agent.skills as name (name)}
               {@const known = library.find((s) => s.name === name)}
-              <a class="chip mono" class:off={!known?.enabled} href="/skills/{name}" title={known?.enabled ? known.description : "disabled in the library: not mounted"}>{name}</a>
+              <a class="tag mono" class:off={!known?.enabled} href="/skills/{name}" title={known?.enabled ? known.description : "disabled in the library: not mounted"}>{name}</a>
             {/each}
           </dd>
         {/if}
@@ -228,8 +237,17 @@
   .card {
     flex: 1 1 300px;
   }
-  .about {
+  .compact :is(th, td) {
+    padding-top: 6px;
+    padding-bottom: 6px;
     white-space: nowrap;
+  }
+  /* About takes the room that is left, and no more. */
+  .compact .about {
+    width: 100%;
+    max-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .plain {
     font-family: var(--sans);
@@ -263,15 +281,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-  }
-  .chip.off {
-    opacity: 0.55;
-    text-decoration: line-through;
-  }
-  .chip {
-    padding: 2px 8px;
-    border: 1px solid var(--line-strong);
-    font-size: 12px;
   }
   .prompt {
     white-space: pre-wrap;

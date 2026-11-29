@@ -21,7 +21,6 @@
     skills: [],
   });
   let version = $state(0);
-  let others = $state<string[]>([]);
   let error = $state<string | null>(null);
   let busy = $state(false);
   let loaded = $state(false);
@@ -29,7 +28,6 @@
   $effect(() => {
     void api.get<Agent[]>("/agents").then((all) => {
       loaded = !editing;
-      others = all.map((a) => a.alias).filter((a) => a !== alias);
       const current = all.find((a) => a.alias === alias);
       if (current) {
         const { version: v, state: _, ...rest } = current;
@@ -65,7 +63,9 @@
     void api.get<Skill[]>("/skills").then((list) => (library = list));
   });
 
-  const recipients = $derived([...others, ...(session.alias ? [session.alias] : [])]);
+  /** Twelve hues around the wheel; each theme sets its own brightness, so a name reads in both. */
+  const HUES = Array.from({ length: 12 }, (_, i) => i * 30);
+
 
   function toggle<T>(list: T[], item: T, on: boolean): T[] {
     return on ? [...list, item] : list.filter((x) => x !== item);
@@ -139,15 +139,24 @@
           </select>
           <span class="hint">{missing ? "Pi has no key for it any more, or no such model." : "Context and price per million tokens, input / output."}</span>
         </label>
-        <label class="wide">
-          Color
-          <input type="range" min="0" max="359" bind:value={card.hue} />
-          <span class="samples">
-            <span data-theme="dark" class="sample agent" style="--hue: {card.hue}">{card.alias || "agent"} on dark</span>
-            <span data-theme="light" class="sample agent" style="--hue: {card.hue}">{card.alias || "agent"} on light</span>
+        <!-- Not a label: a click on it would press the first swatch. -->
+        <div class="wide color" role="radiogroup" aria-label="Color">
+          <span>Color</span>
+          <span class="swatches">
+            {#each HUES as hue (hue)}
+              <button
+                type="button"
+                class="swatch"
+                role="radio"
+                aria-checked={card.hue === hue}
+                aria-label="Hue {hue}"
+                style="--hue: {hue}"
+                onclick={() => (card.hue = hue)}
+              ></button>
+            {/each}
+            <b class="agent preview" style="--hue: {card.hue}">{card.alias || "agent"}</b>
           </span>
-          <span class="hint">You pick the hue; brightness is set per theme so the name reads in both.</span>
-        </label>
+        </div>
       </div>
     </section>
 
@@ -173,21 +182,15 @@
         {/each}
         <p class="hint">Reading its own messages is always allowed: that is how an agent learns why it was woken.</p>
       </div>
-      <div class="panel-head sub"><h2>May write to</h2></div>
-      <div class="panel-body recipients">
-        {#each recipients as r (r)}
-          <label class="check inline">
-            <input
-              type="checkbox"
-              checked={card.allow_message_to.includes(r)}
-              onchange={(e) => (card.allow_message_to = toggle(card.allow_message_to, r, e.currentTarget.checked))}
-            />
-            <span>@{r}{#if r === session.alias}<span class="muted you">you</span>{/if}</span>
-          </label>
+      <div class="panel-head sub"><h2>May write to</h2><a class="mono small muted" href="/team">set on Team</a></div>
+      <p class="panel-body">
+        {#if card.allow_message_to.length}
+          {card.allow_message_to.map((r) => (r === session.alias ? "you" : `@${r}`)).join(", ")}
         {:else}
-          <p class="hint">No other agents yet.</p>
-        {/each}
-      </div>
+          <span class="muted">Nobody yet.</span>
+        {/if}
+        <span class="hint">Who writes to whom is set for the whole team at once, on a graph.</span>
+      </p>
       <div class="panel-head sub"><h2>Skills</h2><a class="mono small muted" href="/skills">library</a></div>
       <div class="panel-body checks">
         {#each library as s (s.name)}
@@ -227,64 +230,45 @@
     font-size: 11px;
     color: var(--muted);
   }
-  input[type="range"] {
-    padding: 0;
-    height: 6px;
-    border: 0;
-    appearance: none;
-    background: linear-gradient(
-      to right,
-      hsl(0 60% 60%),
-      hsl(60 60% 60%),
-      hsl(120 60% 60%),
-      hsl(180 60% 60%),
-      hsl(240 60% 60%),
-      hsl(300 60% 60%),
-      hsl(359 60% 60%)
-    );
-  }
-  input[type="range"]::-webkit-slider-thumb {
-    appearance: none;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--text);
-    border: 2px solid var(--bg);
-  }
-  input[type="range"]::-moz-range-thumb {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--text);
-    border: 2px solid var(--bg);
-  }
-  .samples {
+  .color {
     display: flex;
-    gap: 12px;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
   }
-  .sample {
-    color: hsl(var(--hue) var(--agent-s) var(--agent-l));
-    padding: 6px 12px;
-    font-weight: 500;
+  .swatches {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .swatch {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 50%;
+    background: hsl(var(--hue) var(--agent-s) var(--agent-l)) content-box;
+    cursor: pointer;
+  }
+  .swatch[aria-checked="true"] {
+    border-color: var(--text);
+  }
+  .preview {
+    margin-left: 10px;
     font-size: 13px;
-    background: var(--bg);
-    border: 1px solid var(--line);
+    font-weight: 500;
   }
   textarea {
     font-family: var(--mono);
     font-size: 12px;
     resize: vertical;
   }
-  .checks,
-  .recipients {
+  .checks {
     display: flex;
     flex-direction: column;
     gap: 12px;
-  }
-  .recipients {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 18px;
   }
   .check {
     flex-direction: row;
@@ -298,9 +282,6 @@
   }
   .check b {
     font-weight: 500;
-  }
-  .you {
-    margin-left: 6px;
   }
   .sub {
     border-top: 1px solid var(--line);

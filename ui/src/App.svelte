@@ -5,15 +5,18 @@
   import { loadSession, session } from "./lib/session.svelte";
   import type { Conversation } from "./lib/types";
   import Login from "./screens/Login.svelte";
+  import Adapters from "./screens/Adapters.svelte";
   import AgentForm from "./screens/AgentForm.svelte";
   import AgentPage from "./screens/AgentPage.svelte";
   import Journal from "./screens/Journal.svelte";
   import Messages from "./screens/Messages.svelte";
+  import Models from "./screens/Models.svelte";
   import Overview from "./screens/Overview.svelte";
   import Registry from "./screens/Registry.svelte";
   import RunPage from "./screens/RunPage.svelte";
   import Settings from "./screens/Settings.svelte";
   import TaskPage from "./screens/TaskPage.svelte";
+  import Team from "./screens/Team.svelte";
   import Skills from "./screens/Skills.svelte";
   import Triggers from "./screens/Triggers.svelte";
   import Tasks from "./screens/Tasks.svelte";
@@ -69,6 +72,12 @@
         <Skills />
       {:else if match("/skills/:name")}
         {#key route.path}<Skills name={match("/skills/:name")!.name} />{/key}
+      {:else if match("/team")}
+        <Team />
+      {:else if match("/adapters")}
+        <Adapters />
+      {:else if match("/models")}
+        <Models />
       {:else if match("/triggers")}
         <Triggers />
       {:else if match("/journal")}

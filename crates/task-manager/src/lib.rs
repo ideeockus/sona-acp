@@ -17,7 +17,7 @@ use std::sync::Arc;
 const LIST_LIMIT: i64 = 200;
 
 const COLUMNS: &str = "id, title, context, status, creator, created_at, parent_id, assignee, \
-                       members, deadline, result, correlation_id";
+                       participants, deadline, result, correlation_id";
 
 pub struct SqliteTaskManager {
     pool: SqlitePool,
@@ -113,6 +113,24 @@ impl TaskDirectory for SqliteTaskManager {
             Err(error) => Err(error),
         }
     }
+
+    async fn took_part(&self, id: TaskId, agents: &[Alias]) -> Result<()> {
+        let task = self.task(id).await?;
+        for agent in agents.iter().filter(|a| !task.is_participant(a)) {
+            // One statement each, so two messages at once cannot drop a name.
+            sqlx::query(
+                "UPDATE tasks SET participants = json_insert(participants, '$[#]', ?1)
+                 WHERE id = ?2 AND NOT EXISTS
+                     (SELECT 1 FROM json_each(tasks.participants) WHERE value = ?1)",
+            )
+            .bind(agent.as_str())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::internal)?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -129,7 +147,7 @@ impl TaskManager for SqliteTaskManager {
         if let Some(parent) = new.parent_id {
             self.visible_task(caller, parent).await?;
         }
-        for agent in new.assignee.iter().chain(&new.members) {
+        if let Some(agent) = &new.assignee {
             self.directory.agent(agent).await?;
         }
 
@@ -142,7 +160,7 @@ impl TaskManager for SqliteTaskManager {
             created_at: Timestamp::now(),
             parent_id: new.parent_id,
             assignee: new.assignee,
-            members: new.members,
+            participants: Vec::new(),
             deadline: new.deadline,
             result: None,
             correlation_id: match caller {
@@ -163,7 +181,7 @@ impl TaskManager for SqliteTaskManager {
         .bind(task.created_at.as_unix_millis())
         .bind(task.parent_id.map(|id| id.to_string()))
         .bind(task.assignee.as_ref().map(Alias::as_str))
-        .bind(to_json(&task.members)?)
+        .bind(to_json(&task.participants)?)
         .bind(task.deadline.map(Timestamp::as_unix_millis))
         .bind(task.correlation_id.map(|c| c.to_string()))
         .execute(&mut *tx)
@@ -304,7 +322,7 @@ struct Row {
     created_at: i64,
     parent_id: Option<String>,
     assignee: Option<String>,
-    members: String,
+    participants: String,
     deadline: Option<i64>,
     result: Option<String>,
     correlation_id: Option<String>,
@@ -321,7 +339,7 @@ impl Row {
             created_at: Timestamp::from_unix_millis(self.created_at)?,
             parent_id: self.parent_id.as_deref().map(parse_stored).transpose()?,
             assignee: self.assignee.as_deref().map(parse_stored).transpose()?,
-            members: from_json(&self.members)?,
+            participants: from_json(&self.participants)?,
             deadline: self.deadline.map(Timestamp::from_unix_millis).transpose()?,
             result: self.result.as_deref().map(from_json).transpose()?,
             correlation_id: self

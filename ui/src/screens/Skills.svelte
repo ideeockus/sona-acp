@@ -34,6 +34,34 @@
       ? `${s.source.url.replace(/^https:\/\//, "")}${s.source.path ? `/${s.source.path}` : ""} @ ${s.source.commit.slice(0, 7)}`
       : `proposed by @${s.source.by}`;
 
+  /** The source as a page to open: the repository at the fetched commit, or the agent. */
+  function sourceHref(s: Skill): string {
+    if (s.source.kind === "proposed") return `/agents/${s.source.by}`;
+    const repo = s.source.url.replace(/\.git$/, "");
+    // GitHub, GitLab and Codeberg show a commit's tree at this path; elsewhere, the repository.
+    return /^https:\/\/(github\.com|gitlab\.com|codeberg\.org)\//.test(repo)
+      ? `${repo}/tree/${s.source.commit}/${s.source.path}`
+      : repo;
+  }
+
+  /** What the last check for changes found, shown until the next action. */
+  let checked = $state<string | null>(null);
+
+  async function checkForChanges(s: Skill) {
+    error = null;
+    checked = null;
+    try {
+      const fresh = await api.post<Skill>(`/skills/${s.name}/update`);
+      checked =
+        fresh.version === s.version
+          ? "No changes: the source holds the version you have."
+          : `New content, version ${fresh.version}: it is disabled until you review and enable it.`;
+      await refresh();
+    } catch (e) {
+      error = e instanceof ApiError ? (e.body.detail ?? e.body.kind) : "Could not fetch.";
+    }
+  }
+
   /** SKILL.md without its frontmatter: name and description are shown above. */
   const body = (text: string) => text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 
@@ -63,8 +91,9 @@
   }
 
   /** Enabling names the version on screen: if the skill changed meanwhile, nothing turns on. */
-  async function act(skill: Skill, action: "enable" | "disable" | "update") {
+  async function act(skill: Skill, action: "enable" | "disable") {
     error = null;
+    checked = null;
     try {
       await api.post(`/skills/${skill.name}/${action}`, action === "enable" ? { version: skill.version } : undefined);
       await refresh();
@@ -133,7 +162,13 @@
         <p>{s.description}</p>
         <dl>
           <dt>Source</dt>
-          <dd class="mono">{origin(s)}</dd>
+          <dd class="mono">
+            {#if s.source.kind === "git"}
+              <a class="source" href={sourceHref(s)} target="_blank" rel="noopener noreferrer">{origin(s)} ↗</a>
+            {:else}
+              <a class="source" href={sourceHref(s)}>{origin(s)}</a>
+            {/if}
+          </dd>
           <dt>Version</dt>
           <dd class="mono">{s.version} · {since(s.updated_at, now)} ago</dd>
           <dt>Granted to</dt>
@@ -142,7 +177,9 @@
           <dd class="mono small">{#each s.files as f (f.path)}<div>{f.path} <span class="muted">{bytes(f.size)}</span></div>{/each}</dd>
         </dl>
         <div class="actions">
-          {#if s.source.kind === "git"}<button class="outline" onclick={() => act(s, "update")}>Update</button>{/if}
+          {#if s.source.kind === "git"}
+            <button class="outline" title="Fetch {s.source.git_ref} again; new content arrives disabled, for review" onclick={() => checkForChanges(s)}>Check for changes</button>
+          {/if}
           <Confirm label="Delete" question="Delete {s.name} from the library?" confirm="Delete" danger onconfirm={() => remove(s.name)} />
           {#if s.enabled}
             <button class="outline" onclick={() => act(s, "disable")}>Disable</button>
@@ -151,6 +188,7 @@
           {/if}
         </div>
       </div>
+      {#if checked}<p class="panel-body small muted">{checked}</p>{/if}
       <div class="panel-head sub"><h2>SKILL.md</h2><span class="mono small muted">what the model will read</span></div>
       <!-- Someone else's text: markdown() leaves raw HTML as text. -->
       <div class="panel-body md">{@html markdown(body(s.instructions))}</div>
@@ -258,23 +296,6 @@
   }
   .sub {
     border-top: 1px solid var(--line);
-  }
-  .md :global(:is(p, ul, ol, pre, h1, h2, h3)) {
-    margin: 0 0 8px;
-  }
-  .md :global(:is(h1, h2, h3)) {
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .md :global(pre) {
-    padding: 8px 12px;
-    overflow-x: auto;
-    background: var(--bg);
-    border: 1px solid var(--line);
-  }
-  .md :global(code) {
-    font-family: var(--mono);
-    font-size: 12px;
   }
   .panel + .panel {
     margin-top: 16px;

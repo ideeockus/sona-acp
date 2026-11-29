@@ -260,6 +260,30 @@ a:focus-visible {
   outline: none;
 }
 
+/* A label on something: what an agent may do, a skill it has. Quiet and compact; a
+   tag that links is a tag too, only its color changes on hover. */
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--line);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.tag.mono {
+  font-size: 11px;
+}
+.tag.off {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
 /* Something live: a Run in progress. */
 .pulse {
   animation: pulse 1.6s ease-in-out infinite;
@@ -320,4 +344,64 @@ label > :is(input, select, textarea) {
     padding-left: 14px;
     padding-right: 14px;
   }
+}
+
+/* Markdown someone else wrote: an agent's message, a skill, a task. Raw HTML stays text
+   (lib/markdown.ts); this only sets the rhythm. */
+.md {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.md :is(p, ul, ol, pre, table, blockquote, h1, h2, h3, h4) {
+  margin: 0 0 8px;
+}
+.md :last-child {
+  margin-bottom: 0;
+}
+.md :is(h1, h2, h3, h4) {
+  font-size: 13px;
+  font-weight: 600;
+}
+.md :is(ul, ol) {
+  padding-left: 20px;
+}
+.md code {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 0 3px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.md pre {
+  padding: 8px 12px;
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.md pre code {
+  padding: 0;
+  border: 0;
+}
+.md table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+.md :is(th, td) {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+.md th {
+  font-weight: 600;
+}
+.md blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+}
+.md a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }

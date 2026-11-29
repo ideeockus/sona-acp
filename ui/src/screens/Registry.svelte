@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { accessLabel } from "../lib/access";
   import Ring from "../components/Ring.svelte";
   import { look } from "../lib/agent";
   import { api } from "../lib/api";
@@ -56,7 +57,9 @@
                 </td>
                 <td class="mono" class:live={state === "running"} class:failed={state === "stuck"} class:muted={state === "idle" || state === "disabled"}>{state}</td>
                 <td class="mono muted">{agent.model.provider}/{agent.model.id}</td>
-                <td class="mono">{agent.access.length} of 5</td>
+                <td>
+                  <span class="tags">{#each agent.access as a (a)}<span class="tag">{accessLabel(a)}</span>{:else}<span class="muted small">messages only</span>{/each}</span>
+                </td>
                 <td class="mono">{today(agent.alias)}</td>
               </tr>
             {:else}

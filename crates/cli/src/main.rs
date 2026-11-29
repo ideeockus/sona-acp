@@ -153,8 +153,6 @@ enum TasksCommand {
         /// The one responsible for moving the task on (D72).
         #[arg(long)]
         assignee: Option<Alias>,
-        #[arg(long = "member")]
-        members: Vec<Alias>,
         #[arg(long)]
         parent: Option<TaskId>,
     },
@@ -399,7 +397,6 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
             title,
             context,
             assignee,
-            members,
             parent,
         }) => {
             let task = NewTask {
@@ -407,7 +404,6 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
                 context,
                 parent_id: parent,
                 assignee,
-                members,
                 deadline: None,
             };
             (Method::POST, "/v1/tasks".into(), Some(json(task)))

@@ -53,7 +53,7 @@ impl TaskManager for OneTask {
                 created_at: Timestamp::now(),
                 parent_id: None,
                 assignee: Some(alias("coder")),
-                members: Vec::new(),
+                participants: Vec::new(),
                 deadline: None,
                 result: None,
                 correlation_id: None,

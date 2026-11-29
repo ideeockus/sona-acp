@@ -345,6 +345,15 @@ impl MessageBroker for SqliteBroker {
         .await
         .map_err(Error::internal)?;
 
+        // Whoever writes or is written to in a task takes part in it (D123).
+        if let Some(task) = stored.task_id {
+            let mut agents = vec![stored.to.clone()];
+            if let Caller::Agent { alias, .. } = caller {
+                agents.push(alias.clone());
+            }
+            self.tasks.took_part(task, &agents).await?;
+        }
+
         // Only agents are notified. The operator reads their inbox through the CLI.
         if self.directory.agent(&stored.to).await.is_ok() {
             // Having no subscriber is fine: the inbox is the source of truth (D15).

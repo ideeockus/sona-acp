@@ -97,9 +97,11 @@
   const mine = $derived(status?.agents.find((a) => a.alias === alias));
   const thread = $derived(threads?.find((t) => t.chain === chain));
 
+  /** Agents writing to each other in a row, about the same task, as one line. */
+  type Talk = { from: string; to: string; both: boolean; count: number; task_id: string | null };
   type Entry =
     | { kind: "message"; key: string; at: string; message: Message }
-    | { kind: "handoff"; key: string; at: string; handoff: Handoff }
+    | { kind: "talk"; key: string; at: string; talk: Talk }
     | { kind: "task"; key: string; at: string; task: Task };
 
   /** Messages, and what happened between agents meanwhile, in time order. While earlier
@@ -107,14 +109,33 @@
   const timeline = $derived.by((): Entry[] => {
     const from = more && messages[0] ? Date.parse(messages[0].created_at) : -Infinity;
     const events: Entry[] = [
-      ...handoffs.map((h) => ({ kind: "handoff" as const, key: `h${h.id}`, at: h.created_at, handoff: h })),
+      ...handoffs.map((h) => ({
+        kind: "talk" as const,
+        key: `h${h.id}`,
+        at: h.created_at,
+        talk: { from: h.from, to: h.to, both: false, count: 1, task_id: h.task_id },
+      })),
       ...tasks
         .filter((t) => t.correlation_id !== null && t.correlation_id === chain)
         .map((t) => ({ kind: "task" as const, key: `t${t.id}`, at: t.created_at, task: t })),
     ].filter((e) => Date.parse(e.at) >= from);
     const said = messages.map((m) => ({ kind: "message" as const, key: m.id, at: m.created_at, message: m }));
-    return [...said, ...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const sorted = [...said, ...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const folded: Entry[] = [];
+    for (const e of sorted) {
+      const last = folded.at(-1);
+      if (e.kind === "talk" && last?.kind === "talk" && sameTalk(last.talk, e.talk)) {
+        const both = last.talk.both || last.talk.from !== e.talk.from;
+        folded[folded.length - 1] = { ...last, at: e.at, talk: { ...last.talk, both, count: last.talk.count + 1 } };
+      } else {
+        folded.push(e);
+      }
+    }
+    return folded;
   });
+
+  const sameTalk = (a: Talk, b: Talk) =>
+    a.task_id === b.task_id && ((a.from === b.from && a.to === b.to) || (a.from === b.to && a.to === b.from));
 
   const hueOf = (a: string) => agents.find((x) => x.alias === a)?.hue ?? 28;
 
@@ -283,20 +304,24 @@
           {#if i === 0 || day(timeline[i - 1]!.at) !== day(e.at)}
             <li class="center mono small muted">{day(e.at)}</li>
           {/if}
-          {#if e.kind === "handoff"}
-            {@const h = e.handoff}
+          {#if e.kind === "talk"}
+            {@const t = e.talk}
             <li class="event mono small muted">
-              <span><span class="agent" style="--hue: {hueOf(h.from)}">{h.from}</span> → <span class="agent" style="--hue: {hueOf(h.to)}">{h.to}</span>
-                {#if h.task_id}· <a class="topic" href="/tasks/{h.task_id}">task · {taskTitle(h.task_id) ?? short(h.task_id)}</a>{/if}
-                · {hm(h.created_at)}</span>
+              <span class="agent" style="--hue: {hueOf(t.from)}">{t.from}</span>
+              <span>{t.both ? "⇄" : "→"}</span>
+              <span class="agent" style="--hue: {hueOf(t.to)}">{t.to}</span>
+              {#if t.count > 1}<span>· {t.count} messages</span>{/if}
+              {#if t.task_id}<a class="about" href="/tasks/{t.task_id}">· {taskTitle(t.task_id) ?? "a task"}</a>{/if}
+              <span class="at">{hm(e.at)}</span>
             </li>
           {:else if e.kind === "task"}
             {@const t = e.task}
             <li class="event mono small muted">
-              <span><span class="agent" style="--hue: {hueOf(t.creator)}">{t.creator}</span> created
-                <a class="topic" href="/tasks/{t.id}">task · {t.title}</a>
-                {#if t.assignee}for <span class="agent" style="--hue: {hueOf(t.assignee)}">{t.assignee}</span>{/if}
-                · {hm(t.created_at)}</span>
+              <span class="agent" style="--hue: {hueOf(t.creator)}">{t.creator}</span>
+              <span>created</span>
+              <a class="about" href="/tasks/{t.id}">{t.title}</a>
+              {#if t.assignee}<span>for</span><span class="agent" style="--hue: {hueOf(t.assignee)}">{t.assignee}</span>{/if}
+              <span class="at">{hm(e.at)}</span>
             </li>
           {:else}
             {@const m = e.message}
@@ -548,10 +573,23 @@
     padding: 0 6px;
     border: 1px solid var(--line-strong);
   }
-  /* What agents did between the messages: a line, not a message. */
+  /* What agents did between the messages: one quiet line, not a message. */
   .event {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    white-space: nowrap;
+    min-width: 0;
+    margin-top: -8px;
+  }
+  .event .about {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .event .at {
+    margin-left: auto;
     padding-left: 12px;
-    border-left: 2px solid var(--line);
   }
   .meta {
     display: flex;
@@ -578,62 +616,6 @@
   .failing .actions {
     display: flex;
     gap: 16px;
-  }
-  .md {
-    white-space: normal;
-  }
-  .md :global(:is(p, ul, ol, pre, table, blockquote, h1, h2, h3, h4)) {
-    margin: 0 0 8px;
-  }
-  .md :global(:last-child) {
-    margin-bottom: 0;
-  }
-  .md :global(:is(h1, h2, h3, h4)) {
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .md :global(:is(ul, ol)) {
-    padding-left: 20px;
-  }
-  .md :global(code) {
-    font-family: var(--mono);
-    font-size: 12px;
-    padding: 0 3px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-  }
-  .md :global(pre) {
-    padding: 8px 12px;
-    overflow-x: auto;
-    background: var(--surface);
-    border: 1px solid var(--line);
-  }
-  .md :global(pre code) {
-    padding: 0;
-    border: 0;
-  }
-  .md :global(table) {
-    border-collapse: collapse;
-    display: block;
-    overflow-x: auto;
-  }
-  .md :global(:is(th, td)) {
-    padding: 4px 10px;
-    border: 1px solid var(--line);
-    text-align: left;
-  }
-  .md :global(th) {
-    font-weight: 600;
-  }
-  .md :global(blockquote) {
-    padding-left: 10px;
-    border-left: 2px solid var(--line-strong);
-    color: var(--muted);
-  }
-  .md :global(a) {
-    color: var(--accent-text);
-    text-decoration: underline;
-    text-underline-offset: 3px;
   }
   .yours .body {
     padding: 8px 12px;

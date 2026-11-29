@@ -247,7 +247,8 @@ export interface Task {
   created_at: Time;
   parent_id: string | null;
   assignee: Alias | null;
-  members: Alias[];
+  /** The other agents who wrote or were written to in it (D123). */
+  participants: Alias[];
   deadline: Time | null;
   result: { text: string; links: string[] } | null;
   /** The chain it was created in; null when the operator created it (D122). */

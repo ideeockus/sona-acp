@@ -72,12 +72,12 @@ const readMessages = defineTool({
 const taskCreate = defineTool({
   name: "task_create",
   label: "Create task",
-  description: "Create a task. Its assignee is the one responsible for moving it on.",
+  description:
+    "Create a task. Its assignee is the one responsible for moving it on. Whoever you write to with its task_id takes part in it and can read it.",
   parameters: Type.Object({
     title: Type.String(),
-    context: Type.String({ description: "What has to be done and why" }),
+    context: Type.String({ description: "What has to be done and why. Markdown: short paragraphs and lists read best" }),
     assignee: Type.Optional(Alias("Alias of the responsible agent")),
-    members: Type.Optional(Type.Array(Alias("Alias of another participant"))),
     parent_id: Type.Optional(Id("The task this one is part of")),
   }),
   async execute(_id, p) {
@@ -86,7 +86,6 @@ const taskCreate = defineTool({
       context: p.context,
       parent_id: p.parent_id ?? null,
       assignee: p.assignee ? alias(p.assignee) : null,
-      members: (p.members ?? []).map(alias),
       deadline: null,
     };
     return reply(await call("POST", "/v1/tasks", task));
@@ -112,7 +111,7 @@ const taskUpdate = defineTool({
     status: Type.Optional(Status),
     result: Type.Optional(
       Type.Object({
-        text: Type.String(),
+        text: Type.String({ description: "The outcome in Markdown: a summary first, then paragraphs and lists" }),
         links: Type.Optional(Type.Array(Type.String())),
       }),
     ),
