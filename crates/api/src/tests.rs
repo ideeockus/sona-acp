@@ -511,6 +511,7 @@ impl SkillLibrary for Library {
             added_by: "coder".parse().unwrap(),
             added_at: Timestamp::now(),
             updated_at: Timestamp::now(),
+            update: None,
         }])
     }
     async fn get_skill(&self, _: &Caller, name: &str) -> Result<SkillDetail> {
@@ -519,7 +520,13 @@ impl SkillLibrary for Library {
     async fn add_from_git(&self, _: &Caller, _: GitSkill) -> Result<Skill> {
         unimplemented!()
     }
-    async fn update_skill(&self, _: &Caller, _: &str) -> Result<Skill> {
+    async fn check_skill(&self, _: &Caller, _: &str) -> Result<Skill> {
+        unimplemented!()
+    }
+    async fn accept_update(&self, _: &Caller, _: &str, _: &str) -> Result<Skill> {
+        unimplemented!()
+    }
+    async fn reject_update(&self, _: &Caller, _: &str) -> Result<Skill> {
         unimplemented!()
     }
     async fn enable(&self, _: &Caller, _: &str, _: &str) -> Result<Skill> {

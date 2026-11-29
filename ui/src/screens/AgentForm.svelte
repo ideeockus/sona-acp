@@ -63,8 +63,6 @@
     void api.get<Skill[]>("/skills").then((list) => (library = list));
   });
 
-  /** Twelve hues around the wheel; each theme sets its own brightness, so a name reads in both. */
-  const HUES = Array.from({ length: 12 }, (_, i) => i * 30);
 
 
   function toggle<T>(list: T[], item: T, on: boolean): T[] {
@@ -139,24 +137,15 @@
           </select>
           <span class="hint">{missing ? "Pi has no key for it any more, or no such model." : "Context and price per million tokens, input / output."}</span>
         </label>
-        <!-- Not a label: a click on it would press the first swatch. -->
-        <div class="wide color" role="radiogroup" aria-label="Color">
-          <span>Color</span>
-          <span class="swatches">
-            {#each HUES as hue (hue)}
-              <button
-                type="button"
-                class="swatch"
-                role="radio"
-                aria-checked={card.hue === hue}
-                aria-label="Hue {hue}"
-                style="--hue: {hue}"
-                onclick={() => (card.hue = hue)}
-              ></button>
-            {/each}
-            <b class="agent preview" style="--hue: {card.hue}">{card.alias || "agent"}</b>
+        <label class="wide">
+          Color
+          <input type="range" min="0" max="359" bind:value={card.hue} />
+          <span class="samples">
+            <span data-theme="dark" class="sample agent" style="--hue: {card.hue}">{card.alias || "agent"}</span>
+            <span data-theme="light" class="sample agent" style="--hue: {card.hue}">{card.alias || "agent"}</span>
           </span>
-        </div>
+          <span class="hint">The name in the dark and the light theme: brightness is set per theme, you pick the hue.</span>
+        </label>
       </div>
     </section>
 
@@ -230,35 +219,48 @@
     font-size: 11px;
     color: var(--muted);
   }
-  .color {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .swatches {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-  .swatch {
-    width: 20px;
-    height: 20px;
+  input[type="range"] {
     padding: 0;
-    border: 2px solid transparent;
+    height: 6px;
+    border: 0;
+    appearance: none;
+    background: linear-gradient(
+      to right,
+      hsl(0 60% 60%),
+      hsl(60 60% 60%),
+      hsl(120 60% 60%),
+      hsl(180 60% 60%),
+      hsl(240 60% 60%),
+      hsl(300 60% 60%),
+      hsl(359 60% 60%)
+    );
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
-    background: hsl(var(--hue) var(--agent-s) var(--agent-l)) content-box;
-    cursor: pointer;
+    background: var(--text);
+    border: 2px solid var(--bg);
   }
-  .swatch[aria-checked="true"] {
-    border-color: var(--text);
+  input[type="range"]::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--text);
+    border: 2px solid var(--bg);
   }
-  .preview {
-    margin-left: 10px;
-    font-size: 13px;
+  .samples {
+    display: flex;
+    gap: 12px;
+  }
+  .sample {
+    color: hsl(var(--hue) var(--agent-s) var(--agent-l));
+    padding: 6px 12px;
     font-weight: 500;
+    font-size: 13px;
+    background: var(--bg);
+    border: 1px solid var(--line);
   }
   textarea {
     font-family: var(--mono);

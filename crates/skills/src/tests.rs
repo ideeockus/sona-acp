@@ -112,8 +112,9 @@ async fn a_proposed_skill_arrives_disabled_and_mounts_once_enabled() {
 }
 
 #[tokio::test]
-async fn the_same_agent_may_revise_its_skill_and_must_be_reviewed_again() {
+async fn a_revision_waits_beside_the_version_in_use_until_accepted() {
     let lib = library("revise").await;
+    let names = vec!["csv-export".to_owned()];
     let first = lib
         .propose(&agent("coder"), skill("csv-export", "v1"))
         .await
@@ -121,30 +122,74 @@ async fn the_same_agent_may_revise_its_skill_and_must_be_reviewed_again() {
     lib.enable(&operator(), "csv-export", &first.version)
         .await
         .unwrap();
+    let mounted = lib.enabled(&names).await.unwrap();
     // The same content changes nothing, not even the review.
     let same = lib
         .propose(&agent("coder"), skill("csv-export", "v1"))
         .await
         .unwrap();
-    assert!(same.enabled);
-    let second = lib
+    assert!(same.enabled && same.update.is_none());
+
+    // New content is the update: the reviewed version stays enabled and mounted.
+    let revised = lib
         .propose(&agent("coder"), skill("csv-export", "v2"))
         .await
         .unwrap();
-    assert_ne!(second.version, first.version);
-    assert!(!second.enabled);
-    // The operator reviewed v1; enabling it now would turn on v2 unseen.
+    assert!(revised.enabled);
+    assert_eq!(revised.version, first.version);
+    let v2 = revised.update.clone().unwrap().version;
+    assert_ne!(v2, first.version);
+    assert_eq!(lib.enabled(&names).await.unwrap(), mounted);
+    let detail = lib.get_skill(&operator(), "csv-export").await.unwrap();
+    assert!(detail.instructions.contains("v1"));
+    assert!(detail.update_content.unwrap().instructions.contains("v2"));
+
+    // Accepting names the update the operator read: a newer one is not taken unseen.
+    let v3 = lib
+        .propose(&agent("coder"), skill("csv-export", "v3"))
+        .await
+        .unwrap()
+        .update
+        .unwrap()
+        .version;
     assert!(matches!(
-        lib.enable(&operator(), "csv-export", &first.version).await,
-        Err(Error::Conflict(r)) if r.contains(&second.version)
+        lib.accept_update(&operator(), "csv-export", &v2).await,
+        Err(Error::Conflict(r)) if r.contains(&v3)
     ));
-    assert!(
-        !lib.get_skill(&operator(), "csv-export")
-            .await
-            .unwrap()
-            .skill
-            .enabled
+    let accepted = lib
+        .accept_update(&operator(), "csv-export", &v3)
+        .await
+        .unwrap();
+    assert!(accepted.enabled && accepted.update.is_none());
+    assert_eq!(accepted.version, v3);
+    assert_ne!(lib.enabled(&names).await.unwrap(), mounted);
+    assert!(matches!(
+        lib.accept_update(&operator(), "csv-export", &v3).await,
+        Err(Error::Conflict(_))
+    ));
+
+    // Rejecting keeps the version in use; content equal to it drops the update too.
+    lib.propose(&agent("coder"), skill("csv-export", "v4"))
+        .await
+        .unwrap();
+    let rejected = lib.reject_update(&operator(), "csv-export").await.unwrap();
+    assert_eq!(
+        (rejected.version.as_str(), rejected.update),
+        (v3.as_str(), None)
     );
+    assert!(matches!(
+        lib.reject_update(&operator(), "csv-export").await,
+        Err(Error::NotFound(_))
+    ));
+    lib.propose(&agent("coder"), skill("csv-export", "v4"))
+        .await
+        .unwrap();
+    let back = lib
+        .propose(&agent("coder"), skill("csv-export", "v3"))
+        .await
+        .unwrap();
+    assert_eq!(back.update, None);
+
     assert!(matches!(
         lib.enable(&operator(), "missing", &first.version).await,
         Err(Error::NotFound(_))
@@ -211,7 +256,15 @@ async fn the_library_is_the_operators() {
         Err(Error::Forbidden(_))
     ));
     assert!(matches!(
-        lib.update_skill(&operator(), "csv-export").await,
+        lib.accept_update(&coder, "csv-export", "any").await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        lib.reject_update(&coder, "csv-export").await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        lib.check_skill(&operator(), "csv-export").await,
         Err(Error::InvalidInput(_))
     ));
     let git = GitSkill {

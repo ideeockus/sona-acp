@@ -1,19 +1,27 @@
 //! The skill library (D109): skills from git or proposed by agents, kept as immutable
-//! versions under `data_dir/skills`, enabled by the operator after review.
+//! versions under `data_dir/skills`, enabled by the operator after review. New content
+//! waits as the skill's update until the operator accepts it (D125). A version's
+//! directory stays until the skill is deleted: a Run may still have it mounted.
 
 mod git;
 mod snapshot;
 
 use async_trait::async_trait;
 use control_plane_common::skills::{
-    GitSkill, ProposedFile, Skill, SkillDetail, SkillLibrary, SkillMounts, SkillSource,
+    GitSkill, ProposedFile, Skill, SkillContent, SkillDetail, SkillLibrary, SkillMounts,
+    SkillSource, SkillUpdate,
 };
 use control_plane_common::{Alias, Caller, Error, Result, Timestamp, parse_stored};
 use snapshot::Snapshot;
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
 
-const COLUMNS: &str = "name, description, source, version, enabled, added_by, added_at, updated_at";
+const COLUMNS: &str = "name, description, source, version, enabled, added_by, added_at, updated_at,
+     update_description, update_source, update_version, update_found_at";
+
+/// Clears a skill's update, as a `SET` list.
+const NO_UPDATE: &str = "update_description = NULL, update_source = NULL, update_version = NULL,
+     update_found_at = NULL";
 
 pub struct SqliteSkills {
     pool: SqlitePool,
@@ -79,47 +87,84 @@ impl SqliteSkills {
         fetched
     }
 
-    /// Stores a new version and writes the row, disabled: new content is reviewed first.
-    async fn save(
-        &self,
-        snapshot: &Snapshot,
-        source: &SkillSource,
-        by: &Alias,
-        new: bool,
-    ) -> Result<Skill> {
+    /// Stores a new skill and writes its row, disabled: it is reviewed first.
+    async fn insert(&self, snapshot: &Snapshot, source: &SkillSource, by: &Alias) -> Result<Skill> {
         snapshot.store(&self.root).await?;
         let now = Timestamp::now().as_unix_millis();
         let source = serde_json::to_string(source).map_err(Error::internal)?;
-        if new {
-            sqlx::query(
-                "INSERT INTO skills (name, description, source, version, enabled, added_by, added_at, updated_at)
-                 VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
-            )
-            .bind(&snapshot.name)
-            .bind(&snapshot.description)
-            .bind(&source)
-            .bind(&snapshot.version)
-            .bind(by.as_str())
-            .bind(now)
-            .bind(now)
-            .execute(&self.pool)
-            .await
-            .map_err(Error::internal)?;
-        } else {
-            sqlx::query(
-                "UPDATE skills SET description = ?, source = ?, version = ?, enabled = 0, updated_at = ?
-                 WHERE name = ?",
-            )
-            .bind(&snapshot.description)
-            .bind(&source)
-            .bind(&snapshot.version)
-            .bind(now)
-            .bind(&snapshot.name)
-            .execute(&self.pool)
-            .await
-            .map_err(Error::internal)?;
-        }
+        sqlx::query(
+            "INSERT INTO skills (name, description, source, version, enabled, added_by, added_at, updated_at)
+             VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+        )
+        .bind(&snapshot.name)
+        .bind(&snapshot.description)
+        .bind(&source)
+        .bind(&snapshot.version)
+        .bind(by.as_str())
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::internal)?;
         self.get(&snapshot.name).await
+    }
+
+    /// Keeps new content for `current` as its update, beside the version in use (D125).
+    /// Content equal to the version in use drops the update: nothing is left to review.
+    async fn offer(
+        &self,
+        current: Skill,
+        snapshot: &Snapshot,
+        source: &SkillSource,
+    ) -> Result<Skill> {
+        if snapshot.version == current.version {
+            if current.update.is_none() {
+                return Ok(current);
+            }
+            sqlx::query(&format!("UPDATE skills SET {NO_UPDATE} WHERE name = ?"))
+                .bind(&current.name)
+                .execute(&self.pool)
+                .await
+                .map_err(Error::internal)?;
+            return self.get(&current.name).await;
+        }
+        if current
+            .update
+            .as_ref()
+            .is_some_and(|u| u.version == snapshot.version)
+        {
+            return Ok(current);
+        }
+        snapshot.store(&self.root).await?;
+        sqlx::query(
+            "UPDATE skills SET update_description = ?, update_source = ?, update_version = ?,
+                 update_found_at = ?
+             WHERE name = ?",
+        )
+        .bind(&snapshot.description)
+        .bind(serde_json::to_string(source).map_err(Error::internal)?)
+        .bind(&snapshot.version)
+        .bind(Timestamp::now().as_unix_millis())
+        .bind(&current.name)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        self.get(&current.name).await
+    }
+
+    /// What one stored version says and holds.
+    async fn content(&self, name: &str, version: &str) -> Result<SkillContent> {
+        let snapshot = Snapshot::read(&self.root.join(name).join(version)).await?;
+        let instructions = snapshot
+            .files
+            .iter()
+            .find(|(path, _)| path == "SKILL.md")
+            .map(|(_, content)| String::from_utf8_lossy(content).into_owned())
+            .unwrap_or_default();
+        Ok(SkillContent {
+            files: snapshot.listing(),
+            instructions,
+        })
     }
 }
 
@@ -137,17 +182,16 @@ impl SkillLibrary for SqliteSkills {
     async fn get_skill(&self, caller: &Caller, name: &str) -> Result<SkillDetail> {
         caller.require_operator()?;
         let skill = self.get(name).await?;
-        let snapshot = Snapshot::read(&self.root.join(&skill.name).join(&skill.version)).await?;
-        let instructions = snapshot
-            .files
-            .iter()
-            .find(|(path, _)| path == "SKILL.md")
-            .map(|(_, content)| String::from_utf8_lossy(content).into_owned())
-            .unwrap_or_default();
+        let current = self.content(&skill.name, &skill.version).await?;
+        let update_content = match &skill.update {
+            Some(update) => Some(self.content(&skill.name, &update.version).await?),
+            None => None,
+        };
         Ok(SkillDetail {
-            files: snapshot.listing(),
+            instructions: current.instructions,
+            files: current.files,
+            update_content,
             skill,
-            instructions,
         })
     }
 
@@ -166,10 +210,10 @@ impl SkillLibrary for SqliteSkills {
             path: source.path.unwrap_or_default(),
             commit,
         };
-        self.save(&snapshot, &origin, caller.alias(), true).await
+        self.insert(&snapshot, &origin, caller.alias()).await
     }
 
-    async fn update_skill(&self, caller: &Caller, name: &str) -> Result<Skill> {
+    async fn check_skill(&self, caller: &Caller, name: &str) -> Result<Skill> {
         caller.require_operator()?;
         let skill = self.get(name).await?;
         let SkillSource::Git {
@@ -192,16 +236,57 @@ impl SkillLibrary for SqliteSkills {
                 snapshot.name
             )));
         }
-        if snapshot.version == skill.version {
-            return Ok(skill);
-        }
         let origin = SkillSource::Git {
             url: url.clone(),
             git_ref: git_ref.clone(),
             path: path.clone(),
             commit,
         };
-        self.save(&snapshot, &origin, caller.alias(), false).await
+        self.offer(skill, &snapshot, &origin).await
+    }
+
+    async fn accept_update(&self, caller: &Caller, name: &str, version: &str) -> Result<Skill> {
+        caller.require_operator()?;
+        // The right side reads the row as it was, so the update moves in whole.
+        let accepted = sqlx::query(&format!(
+            "UPDATE skills SET description = update_description, source = update_source,
+                 version = update_version, updated_at = ?, {NO_UPDATE}
+             WHERE name = ? AND update_version = ?"
+        ))
+        .bind(Timestamp::now().as_unix_millis())
+        .bind(name)
+        .bind(version)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        if accepted.rows_affected() == 0 {
+            // Missing, or the update changed or went after the operator looked.
+            let now = self.get(name).await?;
+            return Err(Error::Conflict(match now.update {
+                Some(update) => format!(
+                    "the update of {name} is version {} now, not {version}: review it again",
+                    update.version
+                ),
+                None => format!("skill {name} has no update to accept"),
+            }));
+        }
+        self.get(name).await
+    }
+
+    async fn reject_update(&self, caller: &Caller, name: &str) -> Result<Skill> {
+        caller.require_operator()?;
+        let dropped = sqlx::query(&format!(
+            "UPDATE skills SET {NO_UPDATE} WHERE name = ? AND update_version IS NOT NULL"
+        ))
+        .bind(name)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        if dropped.rows_affected() == 0 {
+            self.get(name).await?;
+            return Err(Error::NotFound(format!("an update of skill {name}")));
+        }
+        self.get(name).await
     }
 
     async fn enable(&self, caller: &Caller, name: &str, version: &str) -> Result<Skill> {
@@ -263,13 +348,9 @@ impl SkillLibrary for SqliteSkills {
         )?;
         let source = SkillSource::Proposed { by: alias.clone() };
         match self.find(&snapshot.name).await? {
-            None => self.save(&snapshot, &source, alias, true).await,
+            None => self.insert(&snapshot, &source, alias).await,
             Some(existing) if existing.source == source => {
-                if existing.version == snapshot.version {
-                    Ok(existing)
-                } else {
-                    self.save(&snapshot, &source, alias, false).await
-                }
+                self.offer(existing, &snapshot, &source).await
             }
             Some(_) => Err(Error::Conflict(format!(
                 "the library already has a skill {}: choose another name",
@@ -307,6 +388,10 @@ struct Row {
     added_by: String,
     added_at: i64,
     updated_at: i64,
+    update_description: Option<String>,
+    update_source: Option<String>,
+    update_version: Option<String>,
+    update_found_at: Option<i64>,
 }
 
 impl Row {
@@ -320,6 +405,22 @@ impl Row {
             added_by: parse_stored(&self.added_by)?,
             added_at: Timestamp::from_unix_millis(self.added_at)?,
             updated_at: Timestamp::from_unix_millis(self.updated_at)?,
+            update: match (
+                self.update_description,
+                self.update_source,
+                self.update_version,
+                self.update_found_at,
+            ) {
+                (Some(description), Some(source), Some(version), Some(found_at)) => {
+                    Some(SkillUpdate {
+                        description,
+                        source: serde_json::from_str(&source).map_err(Error::internal)?,
+                        version,
+                        found_at: Timestamp::from_unix_millis(found_at)?,
+                    })
+                }
+                _ => None,
+            },
         })
     }
 }

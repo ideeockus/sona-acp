@@ -1256,6 +1256,49 @@ async fn anyone_writes_in_a_task_that_exists_and_takes_part() {
 }
 
 #[tokio::test]
+async fn participants_of_older_messages_are_reported_once() {
+    let pool = memory_pool().await;
+    let first = setup_on(pool.clone()).await;
+    let task = TaskId::new();
+    let coder = agent("coder", CorrelationId::new());
+    for (caller, whom) in [
+        (&coder, "manager"),
+        (&operator(), "coder"),
+        (&coder, "user"),
+    ] {
+        first
+            .broker
+            .send(caller, to(whom, "hi", Some(task)))
+            .await
+            .unwrap();
+    }
+    // As if they were sent before Broker reported participants.
+    sqlx::query("DELETE FROM upgrades")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let again = setup_on(pool.clone()).await;
+    let mut named: Vec<String> = again
+        .tasks
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, a)| {
+            assert_eq!(*id, task);
+            a.as_str().to_owned()
+        })
+        .collect();
+    named.sort();
+    // Agents only, each once: the operator is not named.
+    assert_eq!(named, ["coder", "manager"]);
+
+    let third = setup_on(pool).await;
+    assert!(third.tasks.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_thread_shows_what_agents_said_to_each_other_without_the_text() {
     let s = setup().await;
     let asked = s

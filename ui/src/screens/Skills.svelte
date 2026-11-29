@@ -1,5 +1,6 @@
 <!-- The skill library (D109): from git or proposed by agents, enabled after review.
-     An agent sees a skill only when its card lists it and it is enabled here. -->
+     An agent sees a skill only when its card lists it and it is enabled here. New
+     content waits beside the version in use until accepted (D125). -->
 <script lang="ts">
   import Confirm from "../components/Confirm.svelte";
   import { api, ApiError } from "../lib/api";
@@ -7,7 +8,7 @@
   import { markdown } from "../lib/markdown";
   import { poll } from "../lib/poll.svelte";
   import { navigate } from "../lib/router.svelte";
-  import type { Agent, GitSkill, Skill, SkillDetail } from "../lib/types";
+  import type { Agent, GitSkill, Skill, SkillDetail, SkillSource } from "../lib/types";
 
   /** The skill under review, if any. */
   let { name = null }: { name?: string | null } = $props();
@@ -29,19 +30,29 @@
   let busy = $state(false);
 
   const holders = (skill: string) => agents.filter((a) => a.skills.includes(skill)).map((a) => a.alias);
-  const origin = (s: Skill) =>
-    s.source.kind === "git"
-      ? `${s.source.url.replace(/^https:\/\//, "")}${s.source.path ? `/${s.source.path}` : ""} @ ${s.source.commit.slice(0, 7)}`
-      : `proposed by @${s.source.by}`;
+  const origin = (source: SkillSource) =>
+    source.kind === "git"
+      ? `${source.url.replace(/^https:\/\//, "")}${source.path ? `/${source.path}` : ""} @ ${source.commit.slice(0, 7)}`
+      : `proposed by @${source.by}`;
+
+  const repository = (url: string) => url.replace(/\.git$/, "");
+  /** GitHub, GitLab and Codeberg show a commit's tree and a comparison; elsewhere, the repository. */
+  const known = (repo: string) => /^https:\/\/(github\.com|gitlab\.com|codeberg\.org)\//.test(repo);
 
   /** The source as a page to open: the repository at the fetched commit, or the agent. */
-  function sourceHref(s: Skill): string {
-    if (s.source.kind === "proposed") return `/agents/${s.source.by}`;
-    const repo = s.source.url.replace(/\.git$/, "");
-    // GitHub, GitLab and Codeberg show a commit's tree at this path; elsewhere, the repository.
-    return /^https:\/\/(github\.com|gitlab\.com|codeberg\.org)\//.test(repo)
-      ? `${repo}/tree/${s.source.commit}/${s.source.path}`
-      : repo;
+  function sourceHref(source: SkillSource): string {
+    if (source.kind === "proposed") return `/agents/${source.by}`;
+    const repo = repository(source.url);
+    return known(repo) ? `${repo}/tree/${source.commit}/${source.path}` : repo;
+  }
+
+  /** What changed between two fetched commits, on the host's own page, if it has one. */
+  function compareHref(from: SkillSource, to: SkillSource): string | null {
+    if (from.kind !== "git" || to.kind !== "git") return null;
+    const repo = repository(to.url);
+    if (!known(repo) || repository(from.url) !== repo) return null;
+    const gitlab = repo.startsWith("https://gitlab.com/");
+    return `${repo}${gitlab ? "/-" : ""}/compare/${from.commit}...${to.commit}`;
   }
 
   /** What the last check for changes found, shown until the next action. */
@@ -51,14 +62,29 @@
     error = null;
     checked = null;
     try {
-      const fresh = await api.post<Skill>(`/skills/${s.name}/update`);
-      checked =
-        fresh.version === s.version
-          ? "No changes: the source holds the version you have."
-          : `New content, version ${fresh.version}: it is disabled until you review and enable it.`;
+      const fresh = await api.post<Skill>(`/skills/${s.name}/check`);
+      checked = fresh.update
+        ? fresh.update.version === s.update?.version
+          ? "Nothing newer than the update below."
+          : "A new version is below. The one in use stays until you accept it."
+        : "No changes: the source holds the version in use.";
       await refresh();
     } catch (e) {
       error = e instanceof ApiError ? (e.body.detail ?? e.body.kind) : "Could not fetch.";
+    }
+  }
+
+  /** Accepting names the update on screen: if it changed meanwhile, nothing changes. */
+  async function settle(skill: Skill, accept: boolean) {
+    if (!skill.update) return;
+    error = null;
+    checked = null;
+    try {
+      if (accept) await api.post(`/skills/${skill.name}/update/accept`, { version: skill.update.version });
+      else await api.delete(`/skills/${skill.name}/update`);
+      await refresh();
+    } catch (e) {
+      error = e instanceof ApiError ? (e.body.detail ?? e.body.kind) : "Could not do it.";
     }
   }
 
@@ -164,9 +190,9 @@
           <dt>Source</dt>
           <dd class="mono">
             {#if s.source.kind === "git"}
-              <a class="source" href={sourceHref(s)} target="_blank" rel="noopener noreferrer">{origin(s)} ↗</a>
+              <a class="source" href={sourceHref(s.source)} target="_blank" rel="noopener noreferrer">{origin(s.source)} ↗</a>
             {:else}
-              <a class="source" href={sourceHref(s)}>{origin(s)}</a>
+              <a class="source" href={sourceHref(s.source)}>{origin(s.source)}</a>
             {/if}
           </dd>
           <dt>Version</dt>
@@ -178,7 +204,7 @@
         </dl>
         <div class="actions">
           {#if s.source.kind === "git"}
-            <button class="outline" title="Fetch {s.source.git_ref} again; new content arrives disabled, for review" onclick={() => checkForChanges(s)}>Check for changes</button>
+            <button class="outline" title="Fetch {s.source.git_ref} again; a new version waits below until you accept it" onclick={() => checkForChanges(s)}>Check for changes</button>
           {/if}
           <Confirm label="Delete" question="Delete {s.name} from the library?" confirm="Delete" danger onconfirm={() => remove(s.name)} />
           {#if s.enabled}
@@ -189,6 +215,45 @@
         </div>
       </div>
       {#if checked}<p class="panel-body small muted">{checked}</p>{/if}
+      {#if s.update && s.update_content}
+        {@const u = s.update}
+        {@const compare = compareHref(s.source, u.source)}
+        <div class="panel-head sub update">
+          <h2>New version</h2>
+          <span class="mono small muted">found {since(u.found_at, now)} ago · not in use until you accept it</span>
+        </div>
+        <div class="panel-body review update">
+          {#if u.description !== s.description}<p>{u.description}</p>{/if}
+          <dl>
+            <dt>Source</dt>
+            <dd class="mono">
+              {#if u.source.kind === "git"}
+                <a class="source" href={sourceHref(u.source)} target="_blank" rel="noopener noreferrer">{origin(u.source)} ↗</a>
+              {:else}
+                <a class="source" href={sourceHref(u.source)}>{origin(u.source)}</a>
+              {/if}
+            </dd>
+            {#if compare}
+              <dt>Changes</dt>
+              <dd class="mono"><a class="source" href={compare} target="_blank" rel="noopener noreferrer">compare the commits ↗</a></dd>
+            {/if}
+            <dt>Version</dt>
+            <dd class="mono">{u.version}</dd>
+            <dt>Files</dt>
+            <dd class="mono small">{#each s.update_content.files as f (f.path)}<div>{f.path} <span class="muted">{bytes(f.size)}</span></div>{/each}</dd>
+          </dl>
+          {#if u.source.kind === "proposed"}
+            <details>
+              <summary class="small">SKILL.md of the new version</summary>
+              <div class="md">{@html markdown(body(s.update_content.instructions))}</div>
+            </details>
+          {/if}
+          <div class="actions">
+            <button class="outline" onclick={() => settle(s, false)}>Reject</button>
+            <button class="primary" onclick={() => settle(s, true)}>Accept</button>
+          </div>
+        </div>
+      {/if}
       <div class="panel-head sub"><h2>SKILL.md</h2><span class="mono small muted">what the model will read</span></div>
       <!-- Someone else's text: markdown() leaves raw HTML as text. -->
       <div class="panel-body md">{@html markdown(body(s.instructions))}</div>
@@ -207,9 +272,9 @@
               <tr class="link" onclick={() => navigate(`/skills/${s.name}`)}>
                 <td class="mono"><a href="/skills/{s.name}">{s.name}</a></td>
                 <td class="description" title={s.description}>{s.description}</td>
-                <td class="mono muted small clip" title={origin(s)}>{origin(s)}</td>
+                <td class="mono muted small clip" title={origin(s.source)}>{origin(s.source)}</td>
                 <td class="mono small">{holders(s.name).map((a) => `@${a}`).join(", ") || "—"}</td>
-                <td class="mono small" class:live={s.enabled} class:muted={!s.enabled}>{s.enabled ? "enabled" : "disabled"}</td>
+                <td class="mono small" class:live={s.enabled} class:muted={!s.enabled}>{s.enabled ? "enabled" : "disabled"}{#if s.update}<span class="live"> · new version</span>{/if}</td>
               </tr>
             {:else}
               <tr><td colspan="5" class="muted">No skills yet. Add one from git, or an agent proposes one with skill_propose.</td></tr>
@@ -296,6 +361,16 @@
   }
   .sub {
     border-top: 1px solid var(--line);
+  }
+  .update {
+    background: var(--accent-soft);
+  }
+  summary {
+    cursor: pointer;
+    color: var(--muted);
+  }
+  details .md {
+    margin-top: 10px;
   }
   .panel + .panel {
     margin-top: 16px;

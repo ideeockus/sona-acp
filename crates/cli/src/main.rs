@@ -225,8 +225,19 @@ enum SkillsCommand {
         #[arg(long)]
         path: Option<String>,
     },
-    /// Fetches the skill's source again; new content disables it until reviewed.
-    Update {
+    /// Fetches the skill's source again; new content waits as its update, and the
+    /// version in use stays.
+    Check {
+        name: String,
+    },
+    /// Puts the update you reviewed in use: if it changed since, nothing changes.
+    Accept {
+        name: String,
+        /// The update's version `skills show` printed.
+        version: String,
+    },
+    /// Drops the update; the version in use stays.
+    Reject {
         name: String,
     },
     /// Enables the version you reviewed: if the skill changed since, nothing is enabled.
@@ -525,8 +536,18 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
             let source = GitSkill { url, git_ref, path };
             (Method::POST, "/v1/skills".into(), Some(json(source)))
         }
-        Command::Skills(SkillsCommand::Update { name }) => (
+        Command::Skills(SkillsCommand::Check { name }) => (
             Method::POST,
+            format!("/v1/skills/{}/check", query_value(&name)),
+            None,
+        ),
+        Command::Skills(SkillsCommand::Accept { name, version }) => (
+            Method::POST,
+            format!("/v1/skills/{}/update/accept", query_value(&name)),
+            Some(json(SkillEnable { version })),
+        ),
+        Command::Skills(SkillsCommand::Reject { name }) => (
+            Method::DELETE,
             format!("/v1/skills/{}/update", query_value(&name)),
             None,
         ),

@@ -191,20 +191,30 @@ export interface MemoryRecord {
 }
 
 /** A skill in the library (D109). */
+export type SkillSource =
+  | { kind: "git"; url: string; git_ref: string; path: string; commit: string }
+  | { kind: "proposed"; by: Alias };
+
 export interface Skill {
   name: string;
   description: string;
-  source: { kind: "git"; url: string; git_ref: string; path: string; commit: string } | { kind: "proposed"; by: Alias };
+  source: SkillSource;
   version: string;
   enabled: boolean;
   added_by: Alias;
   added_at: Time;
   updated_at: Time;
+  /** New content, not in use until the operator accepts it (D125). */
+  update: { description: string; source: SkillSource; version: string; found_at: Time } | null;
 }
 
-export interface SkillDetail extends Skill {
+export interface SkillContent {
   instructions: string;
   files: { path: string; size: number }[];
+}
+
+export interface SkillDetail extends Skill, SkillContent {
+  update_content: SkillContent | null;
 }
 
 export interface GitSkill {
@@ -247,7 +257,7 @@ export interface Task {
   created_at: Time;
   parent_id: string | null;
   assignee: Alias | null;
-  /** The other agents who wrote or were written to in it (D123). */
+  /** Agents besides the creator and the assignee who wrote or were written to in it (D123). */
   participants: Alias[];
   deadline: Time | null;
   result: { text: string; links: string[] } | null;

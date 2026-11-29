@@ -131,7 +131,12 @@ pub fn router(services: Services) -> Router {
         .route("/v1/skills/{name}", get(get_skill).delete(delete_skill))
         .route("/v1/skills/{name}/enable", post(enable_skill))
         .route("/v1/skills/{name}/disable", post(disable_skill))
-        .route("/v1/skills/{name}/update", post(update_skill))
+        .route("/v1/skills/{name}/check", post(check_skill))
+        .route(
+            "/v1/skills/{name}/update",
+            axum::routing::delete(reject_skill_update),
+        )
+        .route("/v1/skills/{name}/update/accept", post(accept_skill_update))
         .route("/v1/schedules", post(create_schedule).get(list_schedules))
         .route(
             "/v1/schedules/{id}",
@@ -775,12 +780,33 @@ async fn disable_skill(
     Ok(Json(s.skills.disable(&caller, &name).await?))
 }
 
-async fn update_skill(
+async fn check_skill(
     State(s): Shared,
     Authenticated(caller): Authenticated,
     Path(name): Path<String>,
 ) -> Reply<Skill> {
-    Ok(Json(s.skills.update_skill(&caller, &name).await?))
+    Ok(Json(s.skills.check_skill(&caller, &name).await?))
+}
+
+async fn accept_skill_update(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Path(name): Path<String>,
+    Json(reviewed): Json<SkillEnable>,
+) -> Reply<Skill> {
+    Ok(Json(
+        s.skills
+            .accept_update(&caller, &name, &reviewed.version)
+            .await?,
+    ))
+}
+
+async fn reject_skill_update(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Path(name): Path<String>,
+) -> Reply<Skill> {
+    Ok(Json(s.skills.reject_update(&caller, &name).await?))
 }
 
 #[derive(Deserialize)]

@@ -1,5 +1,5 @@
 <!-- What wakes agents besides you (D35): schedules, sent from @scheduler (D107).
-     Adapters, which bring outside events in, are under Integrations. -->
+     Adapters, the other trigger, have their own screen under Triggers. -->
 <script lang="ts">
   import Confirm from "../components/Confirm.svelte";
   import { api, ApiError } from "../lib/api";
@@ -57,7 +57,7 @@
 
 </script>
 
-<header class="screen-header"><h1>Triggers</h1></header>
+<header class="screen-header"><h1>Schedules</h1></header>
 
 <div class="screen-body">
   <section class="panel">

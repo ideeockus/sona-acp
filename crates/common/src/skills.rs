@@ -2,8 +2,9 @@
 //!
 //! The operator keeps the library: a skill comes from a git repository pinned to a
 //! commit, or an agent proposes one. Either way it arrives disabled and is enabled
-//! after review. An agent sees a skill only when its card lists it and the library has
-//! it enabled; it never installs one itself.
+//! after review. New content for a skill waits beside the version in use until the
+//! operator accepts it (D125). An agent sees a skill only when its card lists it and
+//! the library has it enabled; it never installs one itself.
 
 use crate::{Alias, Caller, Result, Timestamp};
 use async_trait::async_trait;
@@ -28,6 +29,19 @@ pub struct Skill {
     pub added_by: Alias,
     pub added_at: Timestamp,
     pub updated_at: Timestamp,
+    /// New content found or proposed, not in use until the operator accepts it.
+    #[serde(default)]
+    pub update: Option<SkillUpdate>,
+}
+
+/// New content for a skill: the version in use stays as it is until the operator
+/// accepts this or rejects it (D125).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillUpdate {
+    pub description: String,
+    pub source: SkillSource,
+    pub version: String,
+    pub found_at: Timestamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +66,15 @@ pub struct SkillDetail {
     /// `SKILL.md` in full.
     pub instructions: String,
     pub files: Vec<SkillFile>,
+    /// The same of the update, if there is one: what accepting it puts in use.
+    #[serde(default)]
+    pub update_content: Option<SkillContent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillContent {
+    pub instructions: String,
+    pub files: Vec<SkillFile>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +97,7 @@ pub struct GitSkill {
     pub path: Option<String>,
 }
 
-/// The version the operator reviewed and enables.
+/// The version the operator reviewed: to enable, or to accept as an update.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillEnable {
     pub version: String,
@@ -98,8 +121,16 @@ pub trait SkillLibrary: Send + Sync {
     /// Fetches the skill and adds it, disabled. Operator only.
     async fn add_from_git(&self, caller: &Caller, source: GitSkill) -> Result<Skill>;
 
-    /// Fetches the skill's source again. New content disables it until reviewed.
-    async fn update_skill(&self, caller: &Caller, name: &str) -> Result<Skill>;
+    /// Fetches the skill's source again. New content becomes its update; the version
+    /// in use stays. The source holding the version in use again drops the update.
+    async fn check_skill(&self, caller: &Caller, name: &str) -> Result<Skill>;
+
+    /// Puts the update at `version`, the one the operator reviewed, in use; enabled or
+    /// not stays as it was. A different update is a `Conflict`.
+    async fn accept_update(&self, caller: &Caller, name: &str, version: &str) -> Result<Skill>;
+
+    /// Drops the update: the version in use stays.
+    async fn reject_update(&self, caller: &Caller, name: &str) -> Result<Skill>;
 
     /// Enables the skill at `version`, the one the operator reviewed: if its content
     /// changed since, this is a `Conflict` and the new content needs review first.
@@ -110,7 +141,8 @@ pub trait SkillLibrary: Send + Sync {
     async fn delete_skill(&self, caller: &Caller, name: &str) -> Result<()>;
 
     /// An agent's skill, disabled until the operator enables it. A name taken by
-    /// another skill is refused; the same agent may propose its own skill again.
+    /// another skill is refused; the same agent may propose its own skill again, and
+    /// the new content becomes its update.
     async fn propose(&self, caller: &Caller, files: Vec<ProposedFile>) -> Result<Skill>;
 }
 

@@ -250,7 +250,7 @@ const skillPropose = defineTool({
   name: "skill_propose",
   label: "Propose skill",
   description:
-    "Propose a skill you wrote: a directory in your workdir with SKILL.md (frontmatter name and description) and any scripts or references. It goes to the operator's library disabled; you can use it once the operator enables it and grants it to you.",
+    "Propose a skill you wrote: a directory in your workdir with SKILL.md (frontmatter name and description) and any scripts or references. It goes to the operator's library disabled; you can use it once the operator enables it and grants it to you. Proposing your skill again with new content leaves the version in use as it is until the operator accepts the new one.",
   parameters: Type.Object({
     path: Type.String({ description: "The skill's directory in your workdir" }),
   }),

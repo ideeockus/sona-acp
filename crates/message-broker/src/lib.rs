@@ -64,7 +64,7 @@ impl SqliteBroker {
         journal: Arc<dyn JournalWriter>,
     ) -> Result<Self> {
         sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
-        Ok(Self {
+        let broker = Self {
             pool,
             directory,
             adapters,
@@ -73,7 +73,51 @@ impl SqliteBroker {
             tasks,
             journal,
             notifications: broadcast::channel(NOTIFICATION_BUFFER).0,
-        })
+        };
+        broker.report_older_participants().await?;
+        Ok(broker)
+    }
+
+    /// Names the participants of messages sent before Broker reported them (D123), once:
+    /// the same rule as a send, the agents on either side.
+    async fn report_older_participants(&self) -> Result<()> {
+        const NAME: &str = "participants";
+        let done: Option<String> = sqlx::query_scalar("SELECT name FROM upgrades WHERE name = ?")
+            .bind(NAME)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::internal)?;
+        if done.is_some() {
+            return Ok(());
+        }
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT DISTINCT task_id, sender, recipient FROM messages WHERE task_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        let mut by_task: BTreeMap<String, Vec<Alias>> = BTreeMap::new();
+        for (task, sender, recipient) in rows {
+            let names = by_task.entry(task).or_default();
+            for side in [sender, recipient] {
+                let side: Alias = parse_stored(&side)?;
+                if !names.contains(&side) && self.directory.agent(&side).await.is_ok() {
+                    names.push(side);
+                }
+            }
+        }
+        for (task, names) in by_task {
+            match self.tasks.took_part(parse_stored(&task)?, &names).await {
+                Ok(()) | Err(Error::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        sqlx::query("INSERT INTO upgrades (name) VALUES (?)")
+            .bind(NAME)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::internal)?;
+        Ok(())
     }
 
     /// Records a refused send in Agent Journal: it is an agent action (D13).
@@ -345,9 +389,14 @@ impl MessageBroker for SqliteBroker {
         .await
         .map_err(Error::internal)?;
 
-        // Whoever writes or is written to in a task takes part in it (D123).
+        let to_agent = self.directory.agent(&stored.to).await.is_ok();
+        // An agent that writes or is written to in a task takes part in it (D123). The
+        // operator and adapters are not named: what they may see is not by task.
         if let Some(task) = stored.task_id {
-            let mut agents = vec![stored.to.clone()];
+            let mut agents = Vec::new();
+            if to_agent {
+                agents.push(stored.to.clone());
+            }
             if let Caller::Agent { alias, .. } = caller {
                 agents.push(alias.clone());
             }
@@ -355,7 +404,7 @@ impl MessageBroker for SqliteBroker {
         }
 
         // Only agents are notified. The operator reads their inbox through the CLI.
-        if self.directory.agent(&stored.to).await.is_ok() {
+        if to_agent {
             // Having no subscriber is fine: the inbox is the source of truth (D15).
             let _ = self.notifications.send(stored.to.clone());
         }

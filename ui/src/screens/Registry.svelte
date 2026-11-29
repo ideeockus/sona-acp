@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { accessLabel } from "../lib/access";
   import Ring from "../components/Ring.svelte";
   import { look } from "../lib/agent";
   import { api } from "../lib/api";
@@ -42,7 +41,7 @@
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Agent</th><th>State</th><th>Model</th><th>Access</th><th>Cost today</th></tr>
+            <tr><th>Agent</th><th>State</th><th>Model</th><th>Cost today</th></tr>
           </thead>
           <tbody>
             {#each agents as agent (agent.alias)}
@@ -57,13 +56,10 @@
                 </td>
                 <td class="mono" class:live={state === "running"} class:failed={state === "stuck"} class:muted={state === "idle" || state === "disabled"}>{state}</td>
                 <td class="mono muted">{agent.model.provider}/{agent.model.id}</td>
-                <td>
-                  <span class="tags">{#each agent.access as a (a)}<span class="tag">{accessLabel(a)}</span>{:else}<span class="muted small">messages only</span>{/each}</span>
-                </td>
                 <td class="mono">{today(agent.alias)}</td>
               </tr>
             {:else}
-              <tr><td colspan="5" class="muted">No agents yet. <a class="live" href="/agents/new">Create the first one</a></td></tr>
+              <tr><td colspan="4" class="muted">No agents yet. <a class="live" href="/agents/new">Create the first one</a></td></tr>
             {/each}
           </tbody>
         </table>
@@ -88,8 +84,7 @@
   /* A phone keeps what, state and when; the rest is on wider screens. */
   @media (max-width: 720px) {
     table :is(th, td):nth-child(3),
-    table :is(th, td):nth-child(4),
-    table :is(th, td):nth-child(5) {
+    table :is(th, td):nth-child(4) {
       display: none;
     }
   }

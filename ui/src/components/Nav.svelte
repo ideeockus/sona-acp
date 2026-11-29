@@ -5,10 +5,12 @@
   let { unread }: { unread: number } = $props();
 
   // Storage comes later: no data, no item. A group's heading only groups.
-  const GROUPS = ["Agents", "Integrations"];
+  const GROUPS = ["Triggers", "Agents", "Integrations"];
   const items = [
     { href: "/", label: "Overview", top: true },
     { href: "/triggers", label: "Triggers", top: true },
+    { href: "/triggers", label: "Schedules" },
+    { href: "/adapters", label: "Adapters" },
     { href: "/agents", label: "Agents", top: true },
     { href: "/agents", label: "Registry" },
     { href: "/team", label: "Team" },
@@ -17,7 +19,6 @@
     { href: "/tasks", label: "Tasks", top: true },
     { href: "/skills", label: "Integrations", top: true },
     { href: "/skills", label: "Skills" },
-    { href: "/adapters", label: "Adapters" },
     { href: "/models", label: "Models" },
   ];
 

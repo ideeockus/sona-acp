@@ -7,8 +7,9 @@
   import { markdown } from "../lib/markdown";
   import { poll } from "../lib/poll.svelte";
   import { took } from "../lib/runs";
+  import { session } from "../lib/session.svelte";
   import { statusLabel } from "../lib/tasks";
-  import type { Change, FileInfo, RunRecord, TaskView } from "../lib/types";
+  import type { Alias, Change, FileInfo, RunRecord, Task, TaskView } from "../lib/types";
 
   let { id }: { id: string } = $props();
 
@@ -41,6 +42,12 @@
   const task = $derived(view?.task);
   const closed = $derived(task?.status === "done" || task?.status === "cancelled");
   const theirRuns = $derived(runs.filter((r) => r.session === `task-${id}`));
+
+  /** Every agent on it: its creator unless the operator made it, the assignee, and whoever wrote in it. */
+  function tookPart(t: Task): Alias[] {
+    const all = [...(t.creator !== session.alias ? [t.creator] : []), ...(t.assignee ? [t.assignee] : []), ...t.participants];
+    return [...new Set(all)];
+  }
 
   function describe(change: Change): string {
     switch (change.kind) {
@@ -208,7 +215,7 @@
       <dl class="panel-body">
         <dt>Assignee</dt><dd class="mono">{task.assignee ? `@${task.assignee}` : "—"}</dd>
         <dt>Took part</dt>
-        <dd class="mono">{task.participants.length ? task.participants.map((m) => `@${m}`).join(", ") : "nobody else yet"}</dd>
+        <dd class="mono">{tookPart(task).map((m) => `@${m}`).join(", ") || "—"}</dd>
         <dt>Created</dt><dd class="mono">{clock(task.created_at)} by @{task.creator}</dd>
         {#if task.deadline}<dt>Deadline</dt><dd class="mono">{clock(task.deadline)} · {since(task.deadline, now)}</dd>{/if}
         {#if task.parent_id}<dt>Parent</dt><dd class="mono"><a href="/tasks/{task.parent_id}">task</a></dd>{/if}
