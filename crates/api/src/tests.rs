@@ -2,7 +2,7 @@ use super::*;
 use async_trait::async_trait;
 use axum::body::Body as HttpBody;
 use axum::http::{Method, Request};
-use control_plane_common::broker::{InboxStatus, StoppedChain, Thread};
+use control_plane_common::broker::{Handoff, InboxStatus, StoppedChain, Thread};
 use control_plane_common::memory::{AgentMemory, MemoryRecord};
 use control_plane_common::registry::{Adapter, Adapters, Secret, Session};
 use control_plane_common::runtime::{
@@ -190,6 +190,9 @@ impl MessageBroker for Broker {
             ("coder", true, true)
         );
         Ok(Vec::new())
+    }
+    async fn handoffs(&self, _: &Caller, _: CorrelationId) -> Result<Vec<Handoff>> {
+        unimplemented!()
     }
     async fn mark_read(&self, caller: &Caller, agent: &Alias, _: MessageId) -> Result<()> {
         operator_only(caller)?;

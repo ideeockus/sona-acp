@@ -60,6 +60,7 @@ pub async fn assemble(config: Config) -> Result<Services, Failure> {
             registry.clone(),
             registry.clone(),
             files.clone(),
+            tasks.clone(),
             journal.clone(),
         )
         .await?,

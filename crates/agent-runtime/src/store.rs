@@ -14,10 +14,7 @@ pub(crate) struct RunStore {
 impl RunStore {
     /// Wraps a pool and brings the schema up to date.
     pub(crate) async fn new(pool: SqlitePool) -> Result<Self> {
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         Ok(Self { pool })
     }
 
@@ -172,8 +169,7 @@ impl Row {
         Ok(RunRecord {
             run_id: parse_stored(&self.id)?,
             agent: parse_stored(&self.agent)?,
-            card_version: u32::try_from(self.card_version)
-                .map_err(|e| Error::Internal(e.to_string()))?,
+            card_version: u32::try_from(self.card_version).map_err(Error::internal)?,
             session: parse_stored(&self.session)?,
             correlation_id: parse_stored(&self.correlation_id)?,
             started_at: Timestamp::from_unix_millis(self.started_at)?,
@@ -208,13 +204,13 @@ fn outcome_str(outcome: RunOutcome) -> &'static str {
 }
 
 fn to_i64(value: u64) -> Result<i64> {
-    i64::try_from(value).map_err(|e| Error::Internal(e.to_string()))
+    i64::try_from(value).map_err(Error::internal)
 }
 
 fn to_u64(value: i64) -> Result<u64> {
-    u64::try_from(value).map_err(|e| Error::Internal(e.to_string()))
+    u64::try_from(value).map_err(Error::internal)
 }
 
 fn to_u32(value: i64) -> Result<u32> {
-    u32::try_from(value).map_err(|e| Error::Internal(e.to_string()))
+    u32::try_from(value).map_err(Error::internal)
 }

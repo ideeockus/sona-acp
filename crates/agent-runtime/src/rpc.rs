@@ -173,7 +173,7 @@ impl<W: AsyncWrite + Unpin> CommandWriter<W> {
     }
 
     pub async fn send(&mut self, command: &Command) -> Result<()> {
-        let mut line = serde_json::to_vec(command).map_err(|e| Error::Internal(e.to_string()))?;
+        let mut line = serde_json::to_vec(command).map_err(Error::internal)?;
         line.push(b'\n');
         self.stdin.write_all(&line).await.map_err(Error::internal)?;
         self.stdin.flush().await.map_err(Error::internal)

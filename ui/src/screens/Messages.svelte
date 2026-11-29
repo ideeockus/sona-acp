@@ -1,7 +1,8 @@
 <!-- The operator's conversations: agents, then an agent's threads, then one thread.
      A thread is a chain: everything that grew out of one message, replies from tasks
      the agent took up on the way included (D112). The agent remembers what was said in
-     it (D78, D105). Opening a thread reads it. -->
+     it (D78, D105). Between the messages, the thread shows that agents wrote to each
+     other and created tasks, without what they wrote (D122). Opening a thread reads it. -->
 <script lang="ts">
   import Ring from "../components/Ring.svelte";
   import { look } from "../lib/agent";
@@ -11,7 +12,7 @@
   import { poll } from "../lib/poll.svelte";
   import { navigate } from "../lib/router.svelte";
   import { session as me } from "../lib/session.svelte";
-  import type { Agent, Attachment, Conversation, FileInfo, Message, NewMessage, Status, Task, Thread } from "../lib/types";
+  import type { Agent, Attachment, Conversation, FileInfo, Handoff, Message, NewMessage, Status, Task, Thread } from "../lib/types";
 
   /** `chain` is a thread's chain, or "new" for a thread not started yet. */
   let { alias = null, chain = null }: { alias?: string | null; chain?: string | null } = $props();
@@ -32,6 +33,7 @@
   let status = $state<Status | null>(null);
   let tasks = $state<Task[]>([]);
   let messages = $state<Message[]>([]);
+  let handoffs = $state<Handoff[]>([]);
   let more = $state(false);
   /** Messages that were unread when the thread opened, shown as such until it closes. */
   let unreadIds = $state<Set<string>>(new Set());
@@ -63,7 +65,11 @@
   }, 3000);
 
   async function refreshThread() {
-    const latest = await api.get<Message[]>(`/conversations/${alias}/messages?chain=${chain}`);
+    let latest: Message[];
+    [latest, handoffs] = await Promise.all([
+      api.get<Message[]>(`/conversations/${alias}/messages?chain=${chain}`),
+      api.get<Handoff[]>(`/chains/${chain}/handoffs`),
+    ]);
     const known = new Set(messages.map((m) => m.id));
     if (messages.length === 0) more = latest.length === PAGE;
     const fresh = latest.filter((m) => !known.has(m.id));
@@ -90,6 +96,27 @@
   const agent = $derived(agents.find((a) => a.alias === alias));
   const mine = $derived(status?.agents.find((a) => a.alias === alias));
   const thread = $derived(threads?.find((t) => t.chain === chain));
+
+  type Entry =
+    | { kind: "message"; key: string; at: string; message: Message }
+    | { kind: "handoff"; key: string; at: string; handoff: Handoff }
+    | { kind: "task"; key: string; at: string; task: Task };
+
+  /** Messages, and what happened between agents meanwhile, in time order. While earlier
+   *  messages are not loaded, neither are the events from before them. */
+  const timeline = $derived.by((): Entry[] => {
+    const from = more && messages[0] ? Date.parse(messages[0].created_at) : -Infinity;
+    const events: Entry[] = [
+      ...handoffs.map((h) => ({ kind: "handoff" as const, key: `h${h.id}`, at: h.created_at, handoff: h })),
+      ...tasks
+        .filter((t) => t.correlation_id !== null && t.correlation_id === chain)
+        .map((t) => ({ kind: "task" as const, key: `t${t.id}`, at: t.created_at, task: t })),
+    ].filter((e) => Date.parse(e.at) >= from);
+    const said = messages.map((m) => ({ kind: "message" as const, key: m.id, at: m.created_at, message: m }));
+    return [...said, ...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  });
+
+  const hueOf = (a: string) => agents.find((x) => x.alias === a)?.hue ?? 28;
 
   const taskTitle = (id: string | null) => (id ? (tasks.find((t) => t.id === id)?.title ?? null) : null);
   /** A thread is named by its task, or by what opened it. */
@@ -252,41 +279,59 @@
           <li class="center muted">A new thread starts a new conversation: @{alias} will not remember the others.</li>
         {/if}
         {#if more}<li class="center"><button class="text-button quiet" onclick={loadEarlier}>Earlier messages</button></li>{/if}
-        {#each messages as m, i (m.id)}
-          {@const yours = m.from === me.alias}
-          {#if i === 0 || day(messages[i - 1]!.created_at) !== day(m.created_at)}
-            <li class="center mono small muted">{day(m.created_at)}</li>
+        {#each timeline as e, i (e.key)}
+          {#if i === 0 || day(timeline[i - 1]!.at) !== day(e.at)}
+            <li class="center mono small muted">{day(e.at)}</li>
           {/if}
-          <li class:yours>
-            <span class="meta mono small muted">
-              {#if yours}you{:else}<span class="agent" style="--hue: {agent?.hue ?? 28}">{m.from}</span>{/if}
-              · {hm(m.created_at)}
-              {#if m.task_id}<a class="topic" href="/tasks/{m.task_id}">task · {taskTitle(m.task_id) ?? short(m.task_id)}</a>{/if}
-              {#if m.external}<span class="topic">external</span>{/if}
-              {#if unreadIds.has(m.id)}<span class="live">unread</span>{/if}
-            </span>
-            {#if m.subject}<b class="subject">{m.subject}</b>{/if}
-            {#if yours}
-              <!-- Yours, exactly as you typed it. -->
-              <p class="body">{m.body}</p>
-            {:else}
-              <!-- The agent's Markdown; markdown() leaves raw HTML as text. -->
-              <div class="body md">{@html markdown(m.body)}</div>
-            {/if}
-            {#if m.attachments.length > 0}
-              <ul class="files">
-                {#each m.attachments as a (a.id)}
-                  <li>
-                    {#if IMAGE.test(a.name)}
-                      <a href={fileUrl(a)} target="_blank" rel="noopener noreferrer"><img src={fileUrl(a)} alt={a.name} /></a>
-                    {/if}
-                    <a class="mono small" href={fileUrl(a)} download={a.name}>↓ {a.name}</a>
-                    <span class="mono small muted">{bytes(a.size)}</span>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </li>
+          {#if e.kind === "handoff"}
+            {@const h = e.handoff}
+            <li class="event mono small muted">
+              <span><span class="agent" style="--hue: {hueOf(h.from)}">{h.from}</span> → <span class="agent" style="--hue: {hueOf(h.to)}">{h.to}</span>
+                {#if h.task_id}· <a class="topic" href="/tasks/{h.task_id}">task · {taskTitle(h.task_id) ?? short(h.task_id)}</a>{/if}
+                · {hm(h.created_at)}</span>
+            </li>
+          {:else if e.kind === "task"}
+            {@const t = e.task}
+            <li class="event mono small muted">
+              <span><span class="agent" style="--hue: {hueOf(t.creator)}">{t.creator}</span> created
+                <a class="topic" href="/tasks/{t.id}">task · {t.title}</a>
+                {#if t.assignee}for <span class="agent" style="--hue: {hueOf(t.assignee)}">{t.assignee}</span>{/if}
+                · {hm(t.created_at)}</span>
+            </li>
+          {:else}
+            {@const m = e.message}
+            {@const yours = m.from === me.alias}
+            <li class:yours>
+              <span class="meta mono small muted">
+                {#if yours}you{:else}<span class="agent" style="--hue: {agent?.hue ?? 28}">{m.from}</span>{/if}
+                · {hm(m.created_at)}
+                {#if m.task_id}<a class="topic" href="/tasks/{m.task_id}">task · {taskTitle(m.task_id) ?? short(m.task_id)}</a>{/if}
+                {#if m.external}<span class="topic">external</span>{/if}
+                {#if unreadIds.has(m.id)}<span class="live">unread</span>{/if}
+              </span>
+              {#if m.subject}<b class="subject">{m.subject}</b>{/if}
+              {#if yours}
+                <!-- Yours, exactly as you typed it. -->
+                <p class="body">{m.body}</p>
+              {:else}
+                <!-- The agent's Markdown; markdown() leaves raw HTML as text. -->
+                <div class="body md">{@html markdown(m.body)}</div>
+              {/if}
+              {#if m.attachments.length > 0}
+                <ul class="files">
+                  {#each m.attachments as a (a.id)}
+                    <li>
+                      {#if IMAGE.test(a.name)}
+                        <a href={fileUrl(a)} target="_blank" rel="noopener noreferrer"><img src={fileUrl(a)} alt={a.name} /></a>
+                      {/if}
+                      <a class="mono small" href={fileUrl(a)} download={a.name}>↓ {a.name}</a>
+                      <span class="mono small muted">{bytes(a.size)}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </li>
+          {/if}
         {/each}
         {#if thread && working(thread.chain)}
           <li class="mono small live"><span class="pulse">●</span> working · {since(mine!.run!.started_at, now)}</li>
@@ -502,6 +547,11 @@
   .topic {
     padding: 0 6px;
     border: 1px solid var(--line-strong);
+  }
+  /* What agents did between the messages: a line, not a message. */
+  .event {
+    padding-left: 12px;
+    border-left: 2px solid var(--line);
   }
   .meta {
     display: flex;

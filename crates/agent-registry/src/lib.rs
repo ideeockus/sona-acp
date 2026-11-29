@@ -23,10 +23,7 @@ pub struct SqliteRegistry {
 impl SqliteRegistry {
     /// Wraps a pool and brings the schema up to date.
     pub async fn new(pool: SqlitePool) -> Result<Self> {
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         Ok(Self { pool })
     }
 
@@ -498,12 +495,11 @@ fn encode_adapter(adapter: &Adapter) -> Result<String> {
         title: adapter.title.trim().to_owned(),
         allow_message_to: adapter.allow_message_to.clone(),
     })
-    .map_err(|e| Error::Internal(e.to_string()))
+    .map_err(Error::internal)
 }
 
 fn decode_adapter(alias: &Alias, card: &str) -> Result<Adapter> {
-    let card: AdapterCard =
-        serde_json::from_str(card).map_err(|e| Error::Internal(e.to_string()))?;
+    let card: AdapterCard = serde_json::from_str(card).map_err(Error::internal)?;
     Ok(Adapter {
         alias: alias.clone(),
         title: card.title,
@@ -568,7 +564,7 @@ async fn store_credential(
 }
 
 fn encode_card(card: &AgentCard) -> Result<String> {
-    serde_json::to_string(card).map_err(|e| Error::Internal(e.to_string()))
+    serde_json::to_string(card).map_err(Error::internal)
 }
 
 #[derive(sqlx::FromRow)]
@@ -593,12 +589,12 @@ impl AgentRow {
 }
 
 fn to_version(version: i64) -> Result<u32> {
-    u32::try_from(version).map_err(|e| Error::Internal(e.to_string()))
+    u32::try_from(version).map_err(Error::internal)
 }
 
 /// A card as stored before hues came gets its hue from the alias.
 fn decode_card(card: &str) -> Result<AgentCard> {
-    let card: AgentCard = serde_json::from_str(card).map_err(|e| Error::Internal(e.to_string()))?;
+    let card: AgentCard = serde_json::from_str(card).map_err(Error::internal)?;
     Ok(card.with_hue())
 }
 

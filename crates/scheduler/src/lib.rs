@@ -56,10 +56,7 @@ impl SqliteScheduler {
         journal: Arc<dyn JournalWriter>,
         clock: Clock,
     ) -> Result<Self> {
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 pool,

@@ -108,6 +108,10 @@ async fn created_task_is_open_and_attributed() {
     let task = created(&m).await;
     assert_eq!(task.status, TaskStatus::Open);
     assert_eq!(task.creator, alias("manager"));
+    // Created in the manager's Run, so in its chain; the operator's has none.
+    assert!(task.correlation_id.is_some());
+    let by_operator = m.create_task(&operator(), new_task()).await.unwrap();
+    assert_eq!(by_operator.correlation_id, None);
 
     let view = m.get_task(&agent("coder"), task.id).await.unwrap();
     assert_eq!(view.task, task);

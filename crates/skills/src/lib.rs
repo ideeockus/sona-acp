@@ -23,10 +23,7 @@ pub struct SqliteSkills {
 
 impl SqliteSkills {
     pub async fn new(pool: SqlitePool, root: PathBuf) -> Result<Self> {
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         tokio::fs::create_dir_all(&root)
             .await
             .map_err(Error::internal)?;
@@ -92,7 +89,7 @@ impl SqliteSkills {
     ) -> Result<Skill> {
         snapshot.store(&self.root).await?;
         let now = Timestamp::now().as_unix_millis();
-        let source = serde_json::to_string(source).map_err(|e| Error::Internal(e.to_string()))?;
+        let source = serde_json::to_string(source).map_err(Error::internal)?;
         if new {
             sqlx::query(
                 "INSERT INTO skills (name, description, source, version, enabled, added_by, added_at, updated_at)
@@ -317,8 +314,7 @@ impl Row {
         Ok(Skill {
             name: self.name,
             description: self.description,
-            source: serde_json::from_str(&self.source)
-                .map_err(|e| Error::Internal(e.to_string()))?,
+            source: serde_json::from_str(&self.source).map_err(Error::internal)?,
             version: self.version,
             enabled: self.enabled,
             added_by: parse_stored(&self.added_by)?,

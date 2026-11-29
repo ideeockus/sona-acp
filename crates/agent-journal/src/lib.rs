@@ -67,8 +67,8 @@ impl State {
             self.day = day;
             files::housekeep(&self.dir, day, self.retention_days)?;
         }
-        let mut line = serde_json::to_string(&JournalEntry { timestamp, event })
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        let mut line =
+            serde_json::to_string(&JournalEntry { timestamp, event }).map_err(Error::internal)?;
         line.push('\n');
         // One write per line, so a crash can cut only the last line.
         self.file
@@ -123,7 +123,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T> {
     tokio::task::spawn_blocking(work)
         .await
-        .map_err(|e| Error::Internal(e.to_string()))?
+        .map_err(Error::internal)?
 }
 
 fn lock(state: &Mutex<State>) -> Result<std::sync::MutexGuard<'_, State>> {

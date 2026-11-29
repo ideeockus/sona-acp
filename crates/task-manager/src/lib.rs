@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use control_plane_common::journal::{Component, Decision, Event, JournalWriter};
 use control_plane_common::registry::{AgentDirectory, Credentials};
 use control_plane_common::tasks::{
-    Change, HistoryEntry, NewTask, Task, TaskManager, TaskStatus, TaskUpdate, TaskView,
+    Change, HistoryEntry, NewTask, Task, TaskDirectory, TaskManager, TaskStatus, TaskUpdate,
+    TaskView,
 };
 use control_plane_common::{Alias, Caller, Error, Result, TaskId, Timestamp, parse_stored};
 use serde::Serialize;
@@ -14,6 +15,9 @@ use std::sync::Arc;
 
 /// The newest tasks a listing returns.
 const LIST_LIMIT: i64 = 200;
+
+const COLUMNS: &str = "id, title, context, status, creator, created_at, parent_id, assignee, \
+                       members, deadline, result, correlation_id";
 
 pub struct SqliteTaskManager {
     pool: SqlitePool,
@@ -30,10 +34,7 @@ impl SqliteTaskManager {
         credentials: Arc<dyn Credentials>,
         journal: Arc<dyn JournalWriter>,
     ) -> Result<Self> {
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         Ok(Self {
             pool,
             directory,
@@ -44,12 +45,10 @@ impl SqliteTaskManager {
 
     async fn list(&self, status: Option<TaskStatus>) -> Result<Vec<Task>> {
         let status = status.map(|s| to_json_str(&s)).transpose()?;
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, title, context, status, creator, created_at, parent_id,
-                    assignee, members, deadline, result
-             FROM tasks WHERE ?1 IS NULL OR status = ?1
-             ORDER BY created_at DESC LIMIT ?2",
-        )
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM tasks WHERE ?1 IS NULL OR status = ?1
+                 ORDER BY created_at DESC LIMIT ?2"
+        ))
         .bind(status)
         .bind(LIST_LIMIT)
         .fetch_all(&self.pool)
@@ -59,15 +58,11 @@ impl SqliteTaskManager {
     }
 
     async fn task(&self, id: TaskId) -> Result<Task> {
-        let row: Option<Row> = sqlx::query_as(
-            "SELECT id, title, context, status, creator, created_at, parent_id,
-                    assignee, members, deadline, result
-             FROM tasks WHERE id = ?",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Error::internal)?;
+        let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM tasks WHERE id = ?"))
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::internal)?;
         row.ok_or_else(|| Error::NotFound(format!("task {id}")))?
             .into_task()
     }
@@ -110,6 +105,17 @@ impl SqliteTaskManager {
 }
 
 #[async_trait]
+impl TaskDirectory for SqliteTaskManager {
+    async fn exists(&self, id: TaskId) -> Result<bool> {
+        match self.task(id).await {
+            Ok(_) => Ok(true),
+            Err(Error::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[async_trait]
 impl TaskManager for SqliteTaskManager {
     async fn create_task(&self, caller: &Caller, new: NewTask) -> Result<Task> {
         if let Caller::Adapter { alias } = caller {
@@ -139,14 +145,16 @@ impl TaskManager for SqliteTaskManager {
             members: new.members,
             deadline: new.deadline,
             result: None,
+            correlation_id: match caller {
+                Caller::Agent { correlation_id, .. } => Some(*correlation_id),
+                _ => None,
+            },
         };
 
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        sqlx::query(
-            "INSERT INTO tasks (id, title, context, status, creator, created_at, parent_id,
-                                assignee, members, deadline, result)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-        )
+        sqlx::query(&format!(
+            "INSERT INTO tasks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)"
+        ))
         .bind(task.id.to_string())
         .bind(&task.title)
         .bind(&task.context)
@@ -157,6 +165,7 @@ impl TaskManager for SqliteTaskManager {
         .bind(task.assignee.as_ref().map(Alias::as_str))
         .bind(to_json(&task.members)?)
         .bind(task.deadline.map(Timestamp::as_unix_millis))
+        .bind(task.correlation_id.map(|c| c.to_string()))
         .execute(&mut *tx)
         .await
         .map_err(Error::internal)?;
@@ -298,6 +307,7 @@ struct Row {
     members: String,
     deadline: Option<i64>,
     result: Option<String>,
+    correlation_id: Option<String>,
 }
 
 impl Row {
@@ -314,12 +324,17 @@ impl Row {
             members: from_json(&self.members)?,
             deadline: self.deadline.map(Timestamp::from_unix_millis).transpose()?,
             result: self.result.as_deref().map(from_json).transpose()?,
+            correlation_id: self
+                .correlation_id
+                .as_deref()
+                .map(parse_stored)
+                .transpose()?,
         })
     }
 }
 
 fn to_json(value: &impl Serialize) -> Result<String> {
-    serde_json::to_string(value).map_err(|e| Error::Internal(e.to_string()))
+    serde_json::to_string(value).map_err(Error::internal)
 }
 
 /// A unit enum variant as its bare name, e.g. `in_progress`.
@@ -328,7 +343,7 @@ fn to_json_str(value: &impl Serialize) -> Result<String> {
 }
 
 fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
-    serde_json::from_str(json).map_err(|e| Error::Internal(e.to_string()))
+    serde_json::from_str(json).map_err(Error::internal)
 }
 
 #[cfg(test)]

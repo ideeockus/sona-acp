@@ -72,6 +72,17 @@ pub struct Thread {
     pub unread: u32,
 }
 
+/// That one agent wrote to another, without what it wrote: what a thread shows of the
+/// talk between agents (D122).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handoff {
+    pub id: MessageId,
+    pub from: Alias,
+    pub to: Alias,
+    pub task_id: Option<TaskId>,
+    pub created_at: Timestamp,
+}
+
 /// Unread messages of one session, handed to one Run (D57).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxBatch {
@@ -140,6 +151,10 @@ pub trait MessageBroker: Send + Sync {
         chain: Option<CorrelationId>,
         before: Option<MessageId>,
     ) -> Result<Vec<Message>>;
+
+    /// The messages of `chain` that did not involve the operator, oldest first, at
+    /// most the newest two hundred, as facts without their text. Operator only.
+    async fn handoffs(&self, caller: &Caller, chain: CorrelationId) -> Result<Vec<Handoff>>;
 
     /// Marks the thread of `up_to` read up to and including it, as when the operator
     /// opens it. Never moves back. Operator only.

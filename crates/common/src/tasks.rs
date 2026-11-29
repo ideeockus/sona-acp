@@ -1,6 +1,6 @@
 //! The contract of Task Manager.
 
-use crate::{Alias, Caller, Result, TaskId, Timestamp};
+use crate::{Alias, Caller, CorrelationId, Result, TaskId, Timestamp};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +55,9 @@ pub struct Task {
     pub members: Vec<Alias>,
     pub deadline: Option<Timestamp>,
     pub result: Option<TaskResult>,
+    /// The chain the task was created in: an agent's Run, or none for the operator.
+    #[serde(default)]
+    pub correlation_id: Option<CorrelationId>,
 }
 
 impl Task {
@@ -115,6 +118,13 @@ pub trait TaskManager: Send + Sync {
     async fn list_tasks(&self, caller: &Caller, status: Option<TaskStatus>) -> Result<Vec<Task>>;
 }
 
+/// What Broker asks before it files a message under a task: any agent may write in a
+/// task it knows the id of, but the task must exist (D122).
+#[async_trait]
+pub trait TaskDirectory: Send + Sync {
+    async fn exists(&self, id: TaskId) -> Result<bool>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,7 +132,7 @@ mod tests {
 
     // Components hold each other as trait objects (D67).
     #[allow(dead_code)]
-    struct DynCompatible(Arc<dyn TaskManager>);
+    struct DynCompatible(Arc<dyn TaskManager>, Arc<dyn TaskDirectory>);
 
     #[test]
     fn change_serializes_with_a_kind() {

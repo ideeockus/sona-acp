@@ -147,6 +147,20 @@ fn card(name: &str, allow_message_to: &[&str]) -> AgentCard {
     }
 }
 
+/// Every task exists, except `missing_task()`.
+struct Tasks;
+
+fn missing_task() -> TaskId {
+    "01900000-0000-7000-8000-000000000000".parse().unwrap()
+}
+
+#[async_trait]
+impl TaskDirectory for Tasks {
+    async fn exists(&self, id: TaskId) -> Result<bool> {
+        Ok(id != missing_task())
+    }
+}
+
 /// `@manager` and `@coder` may message each other; `@coder` may also message the operator.
 async fn setup() -> Setup {
     setup_on(memory_pool().await).await
@@ -168,6 +182,7 @@ async fn setup_on(pool: SqlitePool) -> Setup {
         Arc::new(OneAdapter),
         Arc::new(OneActiveToken),
         files.clone(),
+        Arc::new(Tasks),
         journal.clone(),
     )
     .await
@@ -1199,4 +1214,71 @@ async fn nobody_writes_to_senders_that_read_nothing() {
                 .is_err()
         );
     }
+}
+
+#[tokio::test]
+async fn anyone_writes_in_a_task_that_exists() {
+    let s = setup().await;
+    let coder = agent("coder", CorrelationId::new());
+    // Not a participant check: the fake knows no participants, only missing tasks.
+    s.broker
+        .send(&coder, to("manager", "on it", Some(TaskId::new())))
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.broker
+            .send(&coder, to("manager", "made up", Some(missing_task())))
+            .await,
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_thread_shows_what_agents_said_to_each_other_without_the_text() {
+    let s = setup().await;
+    let asked = s
+        .broker
+        .send(&operator(), to("manager", "build a calculator", None))
+        .await
+        .unwrap();
+    let chain = asked.correlation_id;
+    let task = TaskId::new();
+    let manager = agent("manager", chain);
+    s.broker
+        .send(&manager, to("coder", "please build it", Some(task)))
+        .await
+        .unwrap();
+    s.broker
+        .send(&agent("coder", chain), to("manager", "done", Some(task)))
+        .await
+        .unwrap();
+    // Elsewhere, and with the operator: not handoffs of this thread.
+    s.broker
+        .send(
+            &agent("coder", CorrelationId::new()),
+            to("manager", "other", None),
+        )
+        .await
+        .unwrap();
+    s.broker
+        .send(&agent("coder", chain), to("user", "built", None))
+        .await
+        .unwrap();
+
+    let handoffs = s.broker.handoffs(&operator(), chain).await.unwrap();
+    let seen: Vec<(&str, &str, Option<TaskId>)> = handoffs
+        .iter()
+        .map(|h| (h.from.as_str(), h.to.as_str(), h.task_id))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("manager", "coder", Some(task)),
+            ("coder", "manager", Some(task))
+        ]
+    );
+    assert!(matches!(
+        s.broker.handoffs(&manager, chain).await,
+        Err(Error::Forbidden(_))
+    ));
 }

@@ -194,8 +194,7 @@ impl Inner {
         if let Some(reason) = self.over_budget(cost) {
             return Ok(Some(reason));
         }
-        let window = i64::try_from(limits.wake_window.as_millis())
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        let window = i64::try_from(limits.wake_window.as_millis()).map_err(Error::internal)?;
         let window_start = Timestamp::from_unix_millis(Timestamp::now().as_unix_millis() - window)?;
         let agent = run.caller.alias();
         let wakes = self.runs.started_since(agent, window_start).await?;

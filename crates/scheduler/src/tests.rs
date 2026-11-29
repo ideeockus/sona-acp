@@ -1,5 +1,7 @@
 use super::*;
-use control_plane_common::broker::{Conversation, InboxBatch, Message, Notifications, Thread};
+use control_plane_common::broker::{
+    Conversation, Handoff, InboxBatch, Message, Notifications, Thread,
+};
 use control_plane_common::journal::Decision;
 use control_plane_common::registry::{Agent, AgentCard, AgentState, ModelRef};
 use control_plane_common::{CorrelationId, RunId, SessionKey};
@@ -55,6 +57,9 @@ impl MessageBroker for Broker {
         _: Option<CorrelationId>,
         _: Option<MessageId>,
     ) -> Result<Vec<Message>> {
+        unimplemented!()
+    }
+    async fn handoffs(&self, _: &Caller, _: CorrelationId) -> Result<Vec<Handoff>> {
         unimplemented!()
     }
     async fn mark_read(&self, _: &Caller, _: &Alias, _: MessageId) -> Result<()> {

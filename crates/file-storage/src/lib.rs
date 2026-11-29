@@ -46,10 +46,7 @@ impl SqliteFileStorage {
         tasks: Arc<dyn TaskManager>,
         journal: Arc<dyn JournalWriter>,
     ) -> Result<Self> {
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         Ok(Self {
             pool,
             objects,
@@ -163,7 +160,7 @@ impl FileStorage for SqliteFileStorage {
         )
         .bind(info.id.to_string())
         .bind(&info.name)
-        .bind(i64::try_from(info.size).map_err(|e| Error::Internal(e.to_string()))?)
+        .bind(i64::try_from(info.size).map_err(Error::internal)?)
         .bind(&info.content_type)
         .bind(info.owner.as_str())
         .bind(info.task_id.map(|id| id.to_string()))
@@ -338,7 +335,7 @@ impl Row {
         Ok(FileInfo {
             id: parse_stored(&self.id)?,
             name: self.name,
-            size: u64::try_from(self.size).map_err(|e| Error::Internal(e.to_string()))?,
+            size: u64::try_from(self.size).map_err(Error::internal)?,
             content_type: self.content_type,
             owner: parse_stored(&self.owner)?,
             task_id: self.task_id.as_deref().map(parse_stored).transpose()?,

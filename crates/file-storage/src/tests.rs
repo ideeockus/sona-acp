@@ -56,6 +56,7 @@ impl TaskManager for OneTask {
                 members: Vec::new(),
                 deadline: None,
                 result: None,
+                correlation_id: None,
             },
             history: Vec::new(),
         })

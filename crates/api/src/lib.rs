@@ -17,7 +17,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use control_plane_common::broker::{
-    Conversation, DeliveryControl, Message, MessageBroker, NewMessage, Thread,
+    Conversation, DeliveryControl, Handoff, Message, MessageBroker, NewMessage, Thread,
 };
 use control_plane_common::files::{FileInfo, FileStorage, MAX_FILE_BYTES};
 use control_plane_common::gateway::{ToolCall, ToolGateway, Verdict};
@@ -90,6 +90,7 @@ pub fn router(services: Services) -> Router {
         .route("/v1/agents/{alias}/versions", get(agent_versions))
         .route("/v1/agents/{alias}/sessions/{session}/retry", post(retry))
         .route("/v1/agents/{alias}/sessions/{session}/skip", post(skip))
+        .route("/v1/chains/{id}/handoffs", get(handoffs))
         .route("/v1/chains/{id}/stop", post(stop_chain))
         .route("/v1/chains/{id}/resume", post(resume_chain))
         .route("/v1/status", get(status))
@@ -873,6 +874,15 @@ async fn skip(
 
 /// Stops the chain in Broker first, so that nothing starts it again, then aborts its
 /// active Runs (D27).
+async fn handoffs(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Path(id): Path<String>,
+) -> Reply<Vec<Handoff>> {
+    let chain: CorrelationId = parse(&id)?;
+    Ok(Json(s.broker.handoffs(&caller, chain).await?))
+}
+
 async fn stop_chain(
     State(s): Shared,
     Authenticated(caller): Authenticated,

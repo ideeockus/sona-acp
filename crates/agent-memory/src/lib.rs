@@ -28,10 +28,7 @@ impl SqliteMemory {
         credentials: Arc<dyn Credentials>,
         journal: Arc<dyn JournalWriter>,
     ) -> Result<Self> {
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         Ok(Self {
             pool,
             credentials,

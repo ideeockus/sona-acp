@@ -2,13 +2,14 @@
 
 use async_trait::async_trait;
 use control_plane_common::broker::{
-    Conversation, DeliveryControl, FailingSession, InboxBatch, InboxDelivery, InboxStatus, Message,
-    MessageBroker, NewMessage, Notifications, StoppedChain, Thread,
+    Conversation, DeliveryControl, FailingSession, Handoff, InboxBatch, InboxDelivery, InboxStatus,
+    Message, MessageBroker, NewMessage, Notifications, StoppedChain, Thread,
 };
 use control_plane_common::files::{Attachment, FileStorage};
 use control_plane_common::journal::{Component, Decision, Event, JournalWriter};
 use control_plane_common::registry::{AdapterDirectory, AgentDirectory, AgentState, Credentials};
 use control_plane_common::schedules::SCHEDULER;
+use control_plane_common::tasks::TaskDirectory;
 use control_plane_common::{
     Alias, Caller, CorrelationId, Error, MessageId, Result, SessionKey, TaskId, Timestamp,
     parse_stored,
@@ -34,6 +35,9 @@ const MESSAGE_COLUMNS: &str = "id, sender, recipient, body, subject, task_id, in
 /// Files one message may carry.
 const MAX_ATTACHMENTS: usize = 20;
 
+/// Handoffs one thread shows.
+const HANDOFFS: i64 = 200;
+
 /// Notifications kept for a slow subscriber; beyond this it lags and reconciles (D86).
 const NOTIFICATION_BUFFER: usize = 1024;
 
@@ -43,6 +47,7 @@ pub struct SqliteBroker {
     adapters: Arc<dyn AdapterDirectory>,
     credentials: Arc<dyn Credentials>,
     files: Arc<dyn FileStorage>,
+    tasks: Arc<dyn TaskDirectory>,
     journal: Arc<dyn JournalWriter>,
     notifications: broadcast::Sender<Alias>,
 }
@@ -55,18 +60,17 @@ impl SqliteBroker {
         adapters: Arc<dyn AdapterDirectory>,
         credentials: Arc<dyn Credentials>,
         files: Arc<dyn FileStorage>,
+        tasks: Arc<dyn TaskDirectory>,
         journal: Arc<dyn JournalWriter>,
     ) -> Result<Self> {
-        sqlx::migrate!()
-            .run(&pool)
-            .await
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         Ok(Self {
             pool,
             directory,
             adapters,
             credentials,
             files,
+            tasks,
             journal,
             notifications: broadcast::channel(NOTIFICATION_BUFFER).0,
         })
@@ -183,7 +187,7 @@ impl SqliteBroker {
         .fetch_one(&self.pool)
         .await
         .map_err(Error::internal)?;
-        u32::try_from(unread).map_err(|e| Error::Internal(e.to_string()))
+        u32::try_from(unread).map_err(Error::internal)
     }
 
     async fn message_at(&self, seq: i64) -> Result<Message> {
@@ -282,6 +286,14 @@ impl MessageBroker for SqliteBroker {
             }
         }
 
+        // Anyone may write in a task, not only its participants; but a made-up id would
+        // open a session and a thread for a task that does not exist (D122).
+        if let Some(task) = message.task_id
+            && !self.tasks.exists(task).await?
+        {
+            return Err(Error::NotFound(format!("task {task}")));
+        }
+
         if message.attachments.len() > MAX_ATTACHMENTS {
             return Err(Error::InvalidInput(format!(
                 "a message carries at most {MAX_ATTACHMENTS} files"
@@ -309,8 +321,7 @@ impl MessageBroker for SqliteBroker {
             attachments,
             external: matches!(caller, Caller::Adapter { alias } if alias.as_str() != SCHEDULER),
         };
-        let attachments = serde_json::to_string(&stored.attachments)
-            .map_err(|e| Error::Internal(e.to_string()))?;
+        let attachments = serde_json::to_string(&stored.attachments).map_err(Error::internal)?;
 
         sqlx::query(
             "INSERT INTO messages
@@ -438,6 +449,35 @@ impl MessageBroker for SqliteBroker {
         rows.into_iter().map(Row::into_message).collect()
     }
 
+    async fn handoffs(&self, caller: &Caller, chain: CorrelationId) -> Result<Vec<Handoff>> {
+        caller.require_operator()?;
+        let operator = caller.alias().as_str();
+        let rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
+            "SELECT id, sender, recipient, task_id, created_at FROM (
+                 SELECT seq, id, sender, recipient, task_id, created_at FROM messages
+                 WHERE correlation_id = ?1 AND sender <> ?2 AND recipient <> ?2
+                 ORDER BY seq DESC LIMIT ?3
+             ) ORDER BY seq",
+        )
+        .bind(chain.to_string())
+        .bind(operator)
+        .bind(HANDOFFS)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        rows.into_iter()
+            .map(|(id, from, to, task_id, at)| {
+                Ok(Handoff {
+                    id: parse_stored(&id)?,
+                    from: parse_stored(&from)?,
+                    to: parse_stored(&to)?,
+                    task_id: task_id.as_deref().map(parse_stored).transpose()?,
+                    created_at: Timestamp::from_unix_millis(at)?,
+                })
+            })
+            .collect()
+    }
+
     async fn mark_read(&self, caller: &Caller, agent: &Alias, up_to: MessageId) -> Result<()> {
         caller.require_operator()?;
         let operator = caller.alias().as_str();
@@ -553,7 +593,7 @@ impl InboxDelivery for SqliteBroker {
         .fetch_one(&self.pool)
         .await
         .map_err(Error::internal)?;
-        u32::try_from(count).map_err(|e| Error::Internal(e.to_string()))
+        u32::try_from(count).map_err(Error::internal)
     }
 
     async fn mark_stuck(&self, agent: &Alias, session: SessionKey) -> Result<()> {
@@ -646,14 +686,14 @@ impl DeliveryControl for SqliteBroker {
         let mut inboxes = BTreeMap::new();
         for (recipient, count) in unread {
             inbox(&mut inboxes, &recipient)?.unread =
-                u32::try_from(count).map_err(|e| Error::Internal(e.to_string()))?;
+                u32::try_from(count).map_err(Error::internal)?;
         }
         for (recipient, session, count, last_error, stuck) in failures {
             inbox(&mut inboxes, &recipient)?
                 .failing
                 .push(FailingSession {
                     session: parse_stored(&session)?,
-                    failures: u32::try_from(count).map_err(|e| Error::Internal(e.to_string()))?,
+                    failures: u32::try_from(count).map_err(Error::internal)?,
                     last_error,
                     stuck: stuck != 0,
                 });
@@ -846,8 +886,7 @@ impl Row {
             in_reply_to: self.in_reply_to.as_deref().map(parse_stored).transpose()?,
             correlation_id: parse_stored(&self.correlation_id)?,
             created_at: Timestamp::from_unix_millis(self.created_at)?,
-            attachments: serde_json::from_str(&self.attachments)
-                .map_err(|e| Error::Internal(e.to_string()))?,
+            attachments: serde_json::from_str(&self.attachments).map_err(Error::internal)?,
             external: self.external,
         })
     }

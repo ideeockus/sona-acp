@@ -20,7 +20,7 @@ impl Timestamp {
     pub fn from_unix_millis(millis: i64) -> Result<Self> {
         jiff::Timestamp::from_millisecond(millis)
             .map(Self)
-            .map_err(|e| Error::Internal(e.to_string()))
+            .map_err(Error::internal)
     }
 
     pub fn as_unix_millis(self) -> i64 {

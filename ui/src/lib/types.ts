@@ -139,6 +139,15 @@ export interface Message {
   created_at: Time;
 }
 
+/** That one agent wrote to another in a thread, without the text (D122). */
+export interface Handoff {
+  id: string;
+  from: Alias;
+  to: Alias;
+  task_id: string | null;
+  created_at: Time;
+}
+
 export interface NewMessage {
   to: Alias;
   body: string;
@@ -241,6 +250,8 @@ export interface Task {
   members: Alias[];
   deadline: Time | null;
   result: { text: string; links: string[] } | null;
+  /** The chain it was created in; null when the operator created it (D122). */
+  correlation_id: string | null;
 }
 
 export type Change =
