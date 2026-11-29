@@ -3,10 +3,11 @@
 //! Only what Agent Runtime uses is modelled. Unknown records parse as [`Event::Other`],
 //! so a newer Pi with extra events does not break us.
 
+use crate::lines::BoundedLines;
 use control_plane_common::runtime::{ModelInfo, Price, Usage};
 use control_plane_common::{Error, Result};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -174,46 +175,36 @@ impl<W: AsyncWrite + Unpin> CommandWriter<W> {
     pub async fn send(&mut self, command: &Command) -> Result<()> {
         let mut line = serde_json::to_vec(command).map_err(|e| Error::Internal(e.to_string()))?;
         line.push(b'\n');
-        self.stdin.write_all(&line).await.map_err(io)?;
-        self.stdin.flush().await.map_err(io)
+        self.stdin.write_all(&line).await.map_err(Error::internal)?;
+        self.stdin.flush().await.map_err(Error::internal)
     }
 
     /// Closing stdin asks Pi to shut down in order.
     pub async fn close(mut self) -> Result<()> {
-        self.stdin.shutdown().await.map_err(io)
+        self.stdin.shutdown().await.map_err(Error::internal)
     }
 }
 
 /// Reads records from Pi's stdout.
+/// The longest record kept. Longer ones are skipped unread: the records Runtime uses
+/// are small, while `agent_end` repeats the Run's messages, images included.
+pub const MAX_LINE: usize = 8 * 1024 * 1024;
+
 pub struct EventReader<R> {
-    stdout: BufReader<R>,
-    line: Vec<u8>,
+    lines: BoundedLines<R>,
 }
 
 impl<R: AsyncRead + Unpin> EventReader<R> {
     pub fn new(stdout: R) -> Self {
         Self {
-            stdout: BufReader::new(stdout),
-            line: Vec::new(),
+            lines: BoundedLines::new(stdout, MAX_LINE),
         }
     }
 
-    /// The next record, or `None` once Pi closes stdout.
-    ///
-    /// Cancel-safe, so it can wait in `select!`: a partly read line stays buffered
-    /// and the next call continues it.
+    /// The next record, or `None` once Pi closes stdout. Cancel-safe, like
+    /// [`BoundedLines::next`].
     pub async fn next(&mut self) -> Result<Option<Event>> {
-        loop {
-            // Split on LF only: U+2028 and U+2029 are valid inside JSON strings.
-            let read = self
-                .stdout
-                .read_until(b'\n', &mut self.line)
-                .await
-                .map_err(io)?;
-            if read == 0 && self.line.is_empty() {
-                return Ok(None);
-            }
-            let line = std::mem::take(&mut self.line);
+        while let Some(line) = self.lines.next().await.map_err(Error::internal)? {
             let record = line.trim_ascii_end();
             if record.is_empty() {
                 continue;
@@ -223,11 +214,8 @@ impl<R: AsyncRead + Unpin> EventReader<R> {
                 .map(Some)
                 .map_err(|e| Error::Internal(format!("invalid Pi record: {e}")));
         }
+        Ok(None)
     }
-}
-
-fn io(error: std::io::Error) -> Error {
-    Error::Internal(error.to_string())
 }
 
 #[cfg(test)]

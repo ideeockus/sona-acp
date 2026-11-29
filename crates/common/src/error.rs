@@ -26,6 +26,22 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// A failure of our own side, such as storage or I/O: `.map_err(Error::internal)`.
+    pub fn internal(error: impl std::fmt::Display) -> Self {
+        Self::Internal(error.to_string())
+    }
+}
+
+/// A value a component stored itself, read back: one that does not parse is our fault,
+/// not the caller's.
+pub fn parse_stored<T: std::str::FromStr>(value: &str) -> Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    value.parse().map_err(|e: T::Err| Error::internal(e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

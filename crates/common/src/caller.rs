@@ -1,6 +1,6 @@
 //! Who is making a call.
 
-use crate::{Alias, CorrelationId, RunId};
+use crate::{Alias, CorrelationId, Error, Result, RunId};
 use serde::{Deserialize, Serialize};
 
 /// An authenticated caller, passed explicitly to every component call (D11).
@@ -25,6 +25,17 @@ impl Caller {
     pub fn alias(&self) -> &Alias {
         match self {
             Self::Operator { alias } | Self::Adapter { alias } | Self::Agent { alias, .. } => alias,
+        }
+    }
+
+    /// `Forbidden` unless this is the operator.
+    pub fn require_operator(&self) -> Result<()> {
+        match self {
+            Self::Operator { .. } => Ok(()),
+            other => Err(Error::Forbidden(format!(
+                "{} is not the operator",
+                other.alias()
+            ))),
         }
     }
 }

@@ -62,10 +62,11 @@
     }
   }
 
-  async function act(skill: string, action: "enable" | "disable" | "update") {
+  /** Enabling names the version on screen: if the skill changed meanwhile, nothing turns on. */
+  async function act(skill: Skill, action: "enable" | "disable" | "update") {
     error = null;
     try {
-      await api.post(`/skills/${skill}/${action}`);
+      await api.post(`/skills/${skill.name}/${action}`, action === "enable" ? { version: skill.version } : undefined);
       await refresh();
     } catch (e) {
       error = e instanceof ApiError ? (e.body.detail ?? e.body.kind) : "Could not do it.";
@@ -141,12 +142,12 @@
           <dd class="mono small">{#each s.files as f (f.path)}<div>{f.path} <span class="muted">{bytes(f.size)}</span></div>{/each}</dd>
         </dl>
         <div class="actions">
-          {#if s.source.kind === "git"}<button class="outline" onclick={() => act(s.name, "update")}>Update</button>{/if}
+          {#if s.source.kind === "git"}<button class="outline" onclick={() => act(s, "update")}>Update</button>{/if}
           <Confirm label="Delete" question="Delete {s.name} from the library?" confirm="Delete" danger onconfirm={() => remove(s.name)} />
           {#if s.enabled}
-            <button class="outline" onclick={() => act(s.name, "disable")}>Disable</button>
+            <button class="outline" onclick={() => act(s, "disable")}>Disable</button>
           {:else}
-            <button class="primary" onclick={() => act(s.name, "enable")}>Enable</button>
+            <button class="primary" onclick={() => act(s, "enable")}>Enable</button>
           {/if}
         </div>
       </div>

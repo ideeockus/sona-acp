@@ -1118,21 +1118,80 @@ async fn a_chain_over_its_runs_is_halted_and_resume_counts_afresh() {
 }
 
 #[tokio::test]
-async fn a_chain_over_its_cost_is_halted() {
-    // One fake Run spends $0.0015.
+async fn a_chain_over_its_cost_is_halted_mid_run() {
+    // One fake Run spends $0.0015: the second reaches the limit in its first answer.
     let limits = Limits {
-        cost_per_chain_micros: 1500,
+        cost_per_chain_micros: 3000,
         ..Limits::default()
     };
-    let s = setup_with(memory_pool().await, settles(2), limits).await;
+    let s = setup_with(memory_pool().await, settles(3), limits).await;
     s.runtime.start().await.unwrap();
     let chain = CorrelationId::new();
     deliver(&s, &message("coder", None, chain)).await;
 
-    let reason = deliver_halted(&s, &message("coder", None, chain)).await;
-    assert_eq!(reason, "the chain reached its limit of $0.00 (spent $0.00)");
+    let second = message("coder", None, chain);
+    s.inbox.add(second.clone());
+    eventually("second run finished", || {
+        s.journal
+            .actions()
+            .iter()
+            .filter(|(a, _)| a == "run_finished")
+            .count()
+            == 2
+    })
+    .await;
+    let reason = "the chain reached its limit of $0.00 (spent $0.00)";
+    assert_eq!(s.inbox.halted(chain).as_deref(), Some(reason));
+    {
+        let events = s.journal.0.lock().unwrap();
+        let finished = events.iter().rfind(|e| e.action == "run_finished").unwrap();
+        assert_eq!(finished.reason.as_deref(), Some(reason));
+    }
+    assert!(!s.inbox.is_read(&second));
+    assert!(
+        s.pi.received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("abort"))
+    );
     // Other chains go on.
     deliver(&s, &message("coder", None, CorrelationId::new())).await;
+}
+
+#[tokio::test]
+async fn a_run_past_its_time_is_aborted() {
+    let limits = Limits {
+        run_time: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let s = setup_with(memory_pool().await, vec![Script::UntilAbort], limits).await;
+    s.runtime.start().await.unwrap();
+    let first = message("coder", None, CorrelationId::new());
+    s.inbox.add(first.clone());
+    eventually("run finished", || {
+        s.journal.actions().iter().any(|(a, _)| a == "run_finished")
+    })
+    .await;
+    let events = s.journal.0.lock().unwrap();
+    let finished = events.iter().find(|e| e.action == "run_finished").unwrap();
+    // A failure, so the session is retried after a pause rather than at once.
+    assert_eq!(finished.result, Some(Outcome::Error));
+    assert!(
+        finished
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.ends_with("the Run reached its limit of 0 minutes")),
+        "{:?}",
+        finished.reason
+    );
+    assert!(
+        s.pi.received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("abort"))
+    );
 }
 
 #[tokio::test]

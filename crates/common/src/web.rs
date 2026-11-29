@@ -15,7 +15,8 @@ pub const PAGE_CHARS: usize = 20_000;
 pub struct FetchRequest {
     /// `http://` or `https://`, to a public address.
     pub url: String,
-    /// Where to continue reading, in characters.
+    /// Where to continue reading, in characters. Past zero, the slice comes from the
+    /// page as the caller's Run read it last, so the parts fit together.
     #[serde(default)]
     pub offset: usize,
     /// Run the page's JavaScript first, in a headless browser, for pages empty without it.
@@ -26,7 +27,7 @@ pub struct FetchRequest {
 /// A page as text: its main content in Markdown, a slice of it per call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Page {
-    /// Where it ended up, after redirects.
+    /// Where it ended up after redirects; for a rendered page, the address asked for.
     pub url: String,
     pub title: Option<String>,
     pub content: String,
@@ -51,4 +52,14 @@ pub trait Web: Send + Sync {
 
     /// At most ten results.
     async fn search(&self, caller: &Caller, query: &str) -> Result<Vec<SearchResult>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    // Components hold each other as trait objects (D67).
+    #[allow(dead_code)]
+    struct DynCompatible(Arc<dyn Web>);
 }

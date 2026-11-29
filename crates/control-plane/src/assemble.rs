@@ -66,8 +66,14 @@ pub async fn assemble(config: Config) -> Result<Services, Failure> {
     );
     let skills =
         Arc::new(SqliteSkills::new(database(&data, "skills").await?, data.join("skills")).await?);
-    let memory =
-        Arc::new(SqliteMemory::new(database(&data, "memory").await?, registry.clone()).await?);
+    let memory = Arc::new(
+        SqliteMemory::new(
+            database(&data, "memory").await?,
+            registry.clone(),
+            journal.clone(),
+        )
+        .await?,
+    );
     let web = Arc::new(HttpWeb::new(
         registry.clone(),
         journal.clone(),
@@ -117,20 +123,22 @@ pub async fn assemble(config: Config) -> Result<Services, Failure> {
 }
 
 /// Lightpanda for pages that need JavaScript, when `[web]` names its image. Its proxy
-/// listens next to the API, one port up, and the browser reaches it the way agents
-/// reach the API (D88).
+/// listens on the API's address, and the browser reaches it the way agents reach the
+/// API (D88).
 async fn renderer(config: &Config) -> Result<Option<Renderer>, Failure> {
     let Some(image) = config.web.render_image.clone() else {
         return Ok(None);
     };
-    let listen = SocketAddr::new(config.listen.ip(), config.listen.port() + 1);
     let host = host_of(&config.api_url).ok_or("api_url has no host")?;
     Ok(Some(
         Renderer::start(RenderConfig {
             image,
             network: config.agent_network.clone(),
-            listen,
-            reach: format!("{host}:{}", listen.port()),
+            listen: SocketAddr::new(
+                config.listen.ip(),
+                config.web.render_proxy_port.unwrap_or(0),
+            ),
+            reach_host: host.to_owned(),
         })
         .await?,
     ))
@@ -207,6 +215,7 @@ async fn runtime(
             config.agent_network,
             ContainerUser::owner_of(&config.data_dir)?,
             config.container.to_resources(),
+            config.data_dir.display().to_string(),
         )),
         skills,
     };

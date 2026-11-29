@@ -2,13 +2,13 @@
 //! through FTS5's trigram tokenizer (D16, D31, D108).
 
 use async_trait::async_trait;
+use control_plane_common::journal::{Component, Decision, Event, JournalWriter};
 use control_plane_common::memory::{
     AgentMemory, MAX_RECORD_BYTES, MAX_RECORDS, MAX_TOTAL_BYTES, MemoryRecord,
 };
 use control_plane_common::registry::Credentials;
-use control_plane_common::{Alias, Caller, Error, MemoryId, Result, Timestamp};
+use control_plane_common::{Alias, Caller, Error, MemoryId, Result, Timestamp, parse_stored};
 use sqlx::SqlitePool;
-use std::str::FromStr;
 use std::sync::Arc;
 
 /// Records one search returns.
@@ -19,15 +19,24 @@ const COLUMNS: &str = "r.id, r.agent, r.text, r.run_id, r.correlation_id, r.crea
 pub struct SqliteMemory {
     pool: SqlitePool,
     credentials: Arc<dyn Credentials>,
+    journal: Arc<dyn JournalWriter>,
 }
 
 impl SqliteMemory {
-    pub async fn new(pool: SqlitePool, credentials: Arc<dyn Credentials>) -> Result<Self> {
+    pub async fn new(
+        pool: SqlitePool,
+        credentials: Arc<dyn Credentials>,
+        journal: Arc<dyn JournalWriter>,
+    ) -> Result<Self> {
         sqlx::migrate!()
             .run(&pool)
             .await
             .map_err(|e| Error::Internal(e.to_string()))?;
-        Ok(Self { pool, credentials })
+        Ok(Self {
+            pool,
+            credentials,
+            journal,
+        })
     }
 }
 
@@ -65,11 +74,17 @@ impl AgentMemory for SqliteMemory {
                 "a memory record is at most {MAX_RECORD_BYTES} bytes; keep a fact, put documents in files"
             )));
         }
-        // A Run token must not outlive its Run in memory (D24).
+        // A Run token must not outlive its Run in memory (D24). A refusal is recorded.
         if self.credentials.contains_active_run_token(text).await? {
-            return Err(Error::Forbidden(
-                "memory record contains an active Run token".to_owned(),
-            ));
+            let reason = "memory record contains an active Run token";
+            self.journal
+                .record(Event {
+                    decision: Some(Decision::Deny),
+                    reason: Some(reason.to_owned()),
+                    ..Event::new(caller, Component::Memory, "memory_add")
+                })
+                .await?;
+            return Err(Error::Forbidden(reason.to_owned()));
         }
         let (count, bytes): (i64, i64) = sqlx::query_as(
             "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(text AS BLOB))), 0)
@@ -78,7 +93,7 @@ impl AgentMemory for SqliteMemory {
         .bind(alias.as_str())
         .fetch_one(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         let full = usize::try_from(count).unwrap_or(usize::MAX) >= MAX_RECORDS
             || usize::try_from(bytes).unwrap_or(usize::MAX) + text.len() > MAX_TOTAL_BYTES;
         if full {
@@ -109,7 +124,7 @@ impl AgentMemory for SqliteMemory {
         .bind(record.created_at.as_unix_millis())
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(record)
     }
 
@@ -121,7 +136,7 @@ impl AgentMemory for SqliteMemory {
         .bind(agent.as_str())
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_record).collect()
     }
 
@@ -160,7 +175,7 @@ impl AgentMemory for SqliteMemory {
             .fetch_all(&self.pool)
             .await
         }
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_record).collect()
     }
 
@@ -171,7 +186,7 @@ impl AgentMemory for SqliteMemory {
             .bind(agent.as_str())
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         if deleted.rows_affected() == 0 {
             return Err(Error::NotFound(format!("memory record {id}")));
         }
@@ -197,27 +212,18 @@ struct Row {
 impl Row {
     fn into_record(self) -> Result<MemoryRecord> {
         Ok(MemoryRecord {
-            id: parse(&self.id)?,
-            agent: parse(&self.agent)?,
+            id: parse_stored(&self.id)?,
+            agent: parse_stored(&self.agent)?,
             text: self.text,
-            run_id: self.run_id.as_deref().map(parse).transpose()?,
-            correlation_id: self.correlation_id.as_deref().map(parse).transpose()?,
+            run_id: self.run_id.as_deref().map(parse_stored).transpose()?,
+            correlation_id: self
+                .correlation_id
+                .as_deref()
+                .map(parse_stored)
+                .transpose()?,
             created_at: Timestamp::from_unix_millis(self.created_at)?,
         })
     }
-}
-
-fn internal(error: sqlx::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
-fn parse<T: FromStr>(value: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|e: T::Err| Error::Internal(e.to_string()))
 }
 
 #[cfg(test)]

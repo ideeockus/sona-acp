@@ -4,6 +4,7 @@
 //! entries written between its start and its end. Lines we do not know are skipped:
 //! a newer Pi may add entry types, and a transcript is for reading, not for replay.
 
+use crate::lines::BoundedLines;
 use control_plane_common::runtime::{Step, TranscriptEntry};
 use control_plane_common::{Error, Result, SessionKey, Timestamp};
 use serde::Deserialize;
@@ -13,7 +14,15 @@ use std::path::Path;
 /// Longest text of one step; the rest is cut, so a read of a large file stays light.
 const MAX_TEXT: usize = 16 * 1024;
 
+/// The longest session line read; a longer one is skipped. Images make lines long.
+const MAX_LINE: usize = 16 * 1024 * 1024;
+/// The most steps one transcript holds, however many the file claims.
+const MAX_STEPS: usize = 10_000;
+
 /// The steps of the session written within `from..=to`, oldest first.
+///
+/// The sessions directory is the agent's to write (G13): only regular files are read,
+/// never through a symlink, and line by line.
 pub(crate) async fn read(
     sessions: &Path,
     session: SessionKey,
@@ -26,9 +35,9 @@ pub(crate) async fn read(
         Ok(dir) => dir,
         // The agent never ran.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(io(e)),
+        Err(e) => return Err(Error::internal(e)),
     };
-    while let Some(entry) = dir.next_entry().await.map_err(io)? {
+    while let Some(entry) = dir.next_entry().await.map_err(Error::internal)? {
         if entry.file_name().to_string_lossy().ends_with(&suffix) {
             files.push(entry.path());
         }
@@ -36,26 +45,57 @@ pub(crate) async fn read(
     files.sort();
 
     let mut steps = Vec::new();
-    for file in files {
-        let text = tokio::fs::read_to_string(&file).await.map_err(io)?;
-        steps.extend(parse(&text, from, to));
+    for path in files {
+        let Some(file) = open_regular(&path).await? else {
+            continue;
+        };
+        let mut lines = BoundedLines::new(file, MAX_LINE);
+        while let Some(line) = lines.next().await.map_err(Error::internal)? {
+            steps.extend(parse(&line, from, to));
+            if steps.len() >= MAX_STEPS {
+                steps.truncate(MAX_STEPS);
+                return Ok(steps);
+            }
+        }
     }
     Ok(steps)
 }
 
-fn parse(text: &str, from: Timestamp, to: Timestamp) -> Vec<TranscriptEntry> {
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
-        .filter(|entry| entry.kind == "message" && (from..=to).contains(&entry.timestamp))
-        .flat_map(|entry| {
-            let at = entry.timestamp;
-            entry
-                .message
-                .map(steps_of)
-                .unwrap_or_default()
-                .into_iter()
-                .map(move |step| TranscriptEntry { at, step })
-        })
+/// The file, if it is a regular one reached without a symlink. Non-blocking, so a
+/// FIFO in its place cannot hang the read.
+async fn open_regular(path: &Path) -> Result<Option<tokio::fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    let file = match opened {
+        Ok(file) => file,
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::internal(e)),
+    };
+    if !file.metadata().map_err(Error::internal)?.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(tokio::fs::File::from_std(file)))
+}
+
+/// The steps in one line of the session file, if it is a message within the Run.
+fn parse(line: &[u8], from: Timestamp, to: Timestamp) -> Vec<TranscriptEntry> {
+    let Ok(entry) = serde_json::from_slice::<Entry>(line) else {
+        return Vec::new();
+    };
+    if entry.kind != "message" || !(from..=to).contains(&entry.timestamp) {
+        return Vec::new();
+    }
+    let at = entry.timestamp;
+    entry
+        .message
+        .map(steps_of)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|step| TranscriptEntry { at, step })
         .collect()
 }
 
@@ -142,13 +182,10 @@ fn cut(mut text: String) -> (String, bool) {
     (text, true)
 }
 
-fn io(error: std::io::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use control_plane_common::CorrelationId;
 
     fn at(iso: &str) -> Timestamp {
         serde_json::from_value(Value::String(iso.to_owned())).unwrap()
@@ -166,11 +203,11 @@ not json
 
     #[test]
     fn a_run_is_the_steps_within_its_time() {
-        let steps = parse(
-            SESSION,
-            at("2026-11-20T10:05:00Z"),
-            at("2026-11-20T10:06:00Z"),
-        );
+        let (from, to) = (at("2026-11-20T10:05:00Z"), at("2026-11-20T10:06:00Z"));
+        let steps: Vec<TranscriptEntry> = SESSION
+            .lines()
+            .flat_map(|line| parse(line.as_bytes(), from, to))
+            .collect();
         let kinds: Vec<Step> = steps.into_iter().map(|e| e.step).collect();
         assert_eq!(
             kinds,
@@ -199,6 +236,27 @@ not json
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn only_regular_files_are_read_never_through_a_symlink() {
+        let dir = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/test-transcripts"
+        ))
+        .join(CorrelationId::new().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = SessionKey::Chain(CorrelationId::new());
+        let elsewhere = dir.join("someone-else.jsonl");
+        std::fs::write(&elsewhere, SESSION).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join(format!("1_{session}.jsonl"))).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join(format!("2_{session}.jsonl"))).unwrap();
+        let (from, to) = (at("2026-11-20T10:00:00Z"), at("2026-11-20T11:00:00Z"));
+        assert!(read(&dir, session, from, to).await.unwrap().is_empty());
+
+        std::fs::copy(&elsewhere, dir.join(format!("3_{session}.jsonl"))).unwrap();
+        assert_eq!(read(&dir, session, from, to).await.unwrap().len(), 6);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

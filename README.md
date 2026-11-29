@@ -119,7 +119,7 @@ target/release/sapctl memory delete coder <id>
 ```text
 target/release/sapctl skills add https://github.com/anthropics/skills --path skills/pdf
 target/release/sapctl skills show pdf
-target/release/sapctl skills enable pdf
+target/release/sapctl skills enable pdf <version>   # версия из skills show
 ```
 
 Дальше skill отмечается в карточке агента. Агент видит только выданные и включённые skills; выданный skill он может читать даже без Read files, а его скрипты запускает только с Shell.

@@ -47,6 +47,12 @@ pub trait Process: Send {
 #[async_trait]
 pub trait Launcher: Send + Sync {
     async fn start(&self, spec: RunSpec) -> Result<Launched>;
+
+    /// Stops what an earlier control plane left running: one killed outright never
+    /// stopped its Pis, and they would go on spending on revoked tokens.
+    async fn clean_up(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Who Pi runs as inside the container (D90).
@@ -88,28 +94,41 @@ impl Default for Resources {
     }
 }
 
+/// The label on every container of ours; its value tells control planes apart.
+const INSTANCE_LABEL: &str = "sona-plane.instance";
+
 /// Runs Pi in a fresh container per Run, through the `docker` CLI (D83).
 pub struct DockerLauncher {
     image: String,
     network: Option<String>,
     user: ContainerUser,
     resources: Resources,
+    /// The `INSTANCE_LABEL` value: what `clean_up` removes, and only that.
+    instance: String,
 }
 
 impl DockerLauncher {
     /// `network` is the Docker network agents join; Docker's default bridge if `None` (D88).
+    /// `instance` names this control plane among others on the same Docker, e.g. by
+    /// its data dir.
     pub fn new(
         image: impl Into<String>,
         network: Option<String>,
         user: ContainerUser,
         resources: Resources,
+        instance: impl Into<String>,
     ) -> Self {
         Self {
             image: image.into(),
             network,
             user,
             resources,
+            instance: instance.into(),
         }
+    }
+
+    fn label(&self) -> String {
+        format!("{INSTANCE_LABEL}={}", self.instance)
     }
 
     /// The `docker run` arguments. Environment values are not among them: `-e NAME`
@@ -121,6 +140,8 @@ impl DockerLauncher {
             "--rm",
             "--name",
             &spec.name,
+            "--label",
+            &self.label(),
             "--workdir",
             WORKDIR,
             "--cap-drop",
@@ -195,6 +216,42 @@ impl Launcher for DockerLauncher {
             }),
         })
     }
+
+    async fn clean_up(&self) -> Result<()> {
+        let listed = Command::new("docker")
+            .args(["ps", "--all", "--quiet", "--filter"])
+            .arg(format!("label={}", self.label()))
+            .stderr(Stdio::null())
+            .output()
+            .await
+            .map_err(Error::internal)?;
+        if !listed.status.success() {
+            return Err(Error::Internal("docker ps failed".to_owned()));
+        }
+        let ids: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let removed = Command::new("docker")
+            .args(["rm", "--force"])
+            .args(&ids)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .map_err(Error::internal)?;
+        if removed.success() {
+            Ok(())
+        } else {
+            Err(Error::Internal(format!(
+                "docker rm of {} left containers failed",
+                ids.len()
+            )))
+        }
+    }
 }
 
 struct Container {
@@ -205,7 +262,7 @@ struct Container {
 #[async_trait]
 impl Process for Container {
     async fn wait(&mut self) -> Result<Option<i32>> {
-        let status = self.cli.wait().await.map_err(io)?;
+        let status = self.cli.wait().await.map_err(Error::internal)?;
         Ok(status.code())
     }
 
@@ -217,7 +274,7 @@ impl Process for Container {
             .stderr(Stdio::null())
             .status()
             .await
-            .map_err(io)?;
+            .map_err(Error::internal)?;
         if status.success() {
             Ok(())
         } else {
@@ -228,10 +285,6 @@ impl Process for Container {
 
 fn missing(stream: &str) -> Error {
     Error::Internal(format!("docker has no {stream}"))
-}
-
-fn io(error: std::io::Error) -> Error {
-    Error::Internal(error.to_string())
 }
 
 #[cfg(test)]
@@ -269,6 +322,7 @@ mod tests {
             Some("sona-agents".to_owned()),
             user,
             Resources::default(),
+            "/data",
         );
         let args = launcher.args(&spec);
         let line = args.join(" ");
@@ -286,6 +340,7 @@ mod tests {
             "--memory 1024m --memory-swap 1024m",
             "--cpus 0.5",
             "--pids-limit 256",
+            "--label sona-plane.instance=/data",
         ] {
             assert!(line.contains(hardening), "missing {hardening}");
         }

@@ -53,6 +53,7 @@ async fn real_pi_answers_over_rpc_in_a_container() {
         None,
         ContainerUser::owner_of(&root).unwrap(),
         Resources::default(),
+        "test",
     )
     .start(spec)
     .await

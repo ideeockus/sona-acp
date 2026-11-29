@@ -39,20 +39,33 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         return public_v4(v4);
     }
     let segments = ip.segments();
+    let v4 = |hi: u16, lo: u16| Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo));
     // NAT64, 64:ff9b::/96: the last 32 bits are an IPv4 address.
     if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        let [_, _, _, _, _, _, hi, lo] = segments;
-        return public_v4(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)));
+        return public_v4(v4(segments[6], segments[7]));
+    }
+    // 6to4, 2002::/16: bits 16 to 48 are an IPv4 address.
+    if segments[0] == 0x2002 {
+        return public_v4(v4(segments[1], segments[2]));
     }
     !(ip.is_unspecified()
         || ip.is_loopback()
         || ip.is_multicast()
+        // IPv4-compatible, ::/96: deprecated, and ::7f00:1 would be 127.0.0.1.
+        || segments[..6] == [0; 6]
+        // Discard-only, 100::/64.
+        || segments[..4] == [0x100, 0, 0, 0]
+        // NAT64 for local use, 64:ff9b:1::/48.
+        || segments[..3] == [0x64, 0xff9b, 1]
+        // Teredo, 2001::/32: it carries an IPv4 address too, and is no web host.
+        || (segments[0] == 0x2001 && segments[1] == 0)
+        // Documentation, 2001:db8::/32.
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
         // Unique local, fc00::/7.
         || (segments[0] & 0xfe00) == 0xfc00
-        // Link-local, fe80::/10.
+        // Link-local, fe80::/10, and the deprecated site-local, fec0::/10.
         || (segments[0] & 0xffc0) == 0xfe80
-        // Documentation, 2001:db8::/32.
-        || (segments[0] == 0x2001 && segments[1] == 0x0db8))
+        || (segments[0] & 0xffc0) == 0xfec0)
 }
 
 /// A URL the control plane may open: http or https, and not a private address

@@ -32,6 +32,7 @@ agent_network = "sona-agents"
 # cost_per_chain_usd = 5.0
 # wakes_per_agent = 20
 # wake_window_minutes = 10
+# run_minutes = 120
 
 # File Storage (D106) on RustFS from deploy/compose.yaml. The keys come from
 # SONA_S3_ACCESS_KEY and SONA_S3_SECRET_KEY, the same two compose reads.
@@ -43,7 +44,7 @@ agent_network = "sona-agents"
 # What one Run's container may take of the host (D113). Past the memory the kernel
 # kills it and the Run fails with that reason. These are the defaults.
 # [container]
-# memory_mb = 1024
+# memory_mib = 1024
 # cpus = 0.5
 # pids = 256
 
@@ -53,3 +54,4 @@ agent_network = "sona-agents"
 # search = "searxng"              # or "brave", with SONA_BRAVE_API_KEY
 # searxng = "http://127.0.0.1:8888"
 # render_image = "lightpanda/browser:1.0.4@sha256:a9d899882899802bc3a6b82622a7ca394f8e1b828452869a0965d2e5097e6116"
+# render_proxy_port = 7701        # a free port when not given

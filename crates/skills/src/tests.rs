@@ -98,7 +98,7 @@ async fn a_proposed_skill_arrives_disabled_and_mounts_once_enabled() {
     let paths: Vec<&str> = detail.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["SKILL.md", "scripts/export.sh"]);
 
-    lib.set_enabled(&operator(), "csv-export", true)
+    lib.enable(&operator(), "csv-export", &proposed.version)
         .await
         .unwrap();
     let mounts = lib.enabled(&names).await.unwrap();
@@ -118,7 +118,7 @@ async fn the_same_agent_may_revise_its_skill_and_must_be_reviewed_again() {
         .propose(&agent("coder"), skill("csv-export", "v1"))
         .await
         .unwrap();
-    lib.set_enabled(&operator(), "csv-export", true)
+    lib.enable(&operator(), "csv-export", &first.version)
         .await
         .unwrap();
     // The same content changes nothing, not even the review.
@@ -133,6 +133,22 @@ async fn the_same_agent_may_revise_its_skill_and_must_be_reviewed_again() {
         .unwrap();
     assert_ne!(second.version, first.version);
     assert!(!second.enabled);
+    // The operator reviewed v1; enabling it now would turn on v2 unseen.
+    assert!(matches!(
+        lib.enable(&operator(), "csv-export", &first.version).await,
+        Err(Error::Conflict(r)) if r.contains(&second.version)
+    ));
+    assert!(
+        !lib.get_skill(&operator(), "csv-export")
+            .await
+            .unwrap()
+            .skill
+            .enabled
+    );
+    assert!(matches!(
+        lib.enable(&operator(), "missing", &first.version).await,
+        Err(Error::NotFound(_))
+    ));
     // Another agent may not take the name.
     assert!(matches!(
         lib.propose(&agent("manager"), skill("csv-export", "mine"))
@@ -160,7 +176,14 @@ async fn proposals_are_checked() {
             content: "x".repeat(control_plane_common::skills::MAX_SKILL_BYTES),
         },
     ];
-    for files in [escaping, absolute, no_manifest, huge] {
+    let mut twice = skill("csv-export", "x");
+    twice.push(twice[1].clone());
+    let mut inside_a_file = skill("csv-export", "x");
+    inside_a_file.push(ProposedFile {
+        path: format!("{}/more.sh", inside_a_file[1].path),
+        content: "x".to_owned(),
+    });
+    for files in [escaping, absolute, no_manifest, huge, twice, inside_a_file] {
         assert!(matches!(
             lib.propose(&coder, files).await,
             Err(Error::InvalidInput(_))
@@ -184,7 +207,7 @@ async fn the_library_is_the_operators() {
         Err(Error::Forbidden(_))
     ));
     assert!(matches!(
-        lib.set_enabled(&coder, "csv-export", true).await,
+        lib.enable(&coder, "csv-export", "any").await,
         Err(Error::Forbidden(_))
     ));
     assert!(matches!(

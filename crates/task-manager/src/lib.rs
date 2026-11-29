@@ -6,11 +6,10 @@ use control_plane_common::registry::{AgentDirectory, Credentials};
 use control_plane_common::tasks::{
     Change, HistoryEntry, NewTask, Task, TaskManager, TaskStatus, TaskUpdate, TaskView,
 };
-use control_plane_common::{Alias, Caller, Error, Result, TaskId, Timestamp};
+use control_plane_common::{Alias, Caller, Error, Result, TaskId, Timestamp, parse_stored};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::{SqliteExecutor, SqlitePool};
-use std::str::FromStr;
 use std::sync::Arc;
 
 /// The newest tasks a listing returns.
@@ -55,7 +54,7 @@ impl SqliteTaskManager {
         .bind(LIST_LIMIT)
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_task).collect()
     }
 
@@ -68,7 +67,7 @@ impl SqliteTaskManager {
         .bind(id.to_string())
         .fetch_optional(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         row.ok_or_else(|| Error::NotFound(format!("task {id}")))?
             .into_task()
     }
@@ -114,8 +113,9 @@ impl SqliteTaskManager {
 impl TaskManager for SqliteTaskManager {
     async fn create_task(&self, caller: &Caller, new: NewTask) -> Result<Task> {
         if let Caller::Adapter { alias } = caller {
+            // An adapter brings events in as messages (D110); tasks are for agents.
             return Err(Error::Forbidden(format!(
-                "adapter {alias} is not supported yet"
+                "adapter {alias} does not create tasks"
             )));
         }
         self.reject_tokens(caller, "create_task", None, &[&new.title, &new.context])
@@ -141,7 +141,7 @@ impl TaskManager for SqliteTaskManager {
             result: None,
         };
 
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         sqlx::query(
             "INSERT INTO tasks (id, title, context, status, creator, created_at, parent_id,
                                 assignee, members, deadline, result)
@@ -159,9 +159,9 @@ impl TaskManager for SqliteTaskManager {
         .bind(task.deadline.map(Timestamp::as_unix_millis))
         .execute(&mut *tx)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         record(&mut *tx, task.id, &task.creator, &Change::Created).await?;
-        tx.commit().await.map_err(internal)?;
+        tx.commit().await.map_err(Error::internal)?;
         Ok(task)
     }
 
@@ -172,13 +172,13 @@ impl TaskManager for SqliteTaskManager {
                 .bind(id.to_string())
                 .fetch_all(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         let history = rows
             .into_iter()
             .map(|(at, who, change)| {
                 Ok(HistoryEntry {
                     at: Timestamp::from_unix_millis(at)?,
-                    who: parse(&who)?,
+                    who: parse_stored(&who)?,
                     change: from_json(&change)?,
                 })
             })
@@ -234,7 +234,7 @@ impl TaskManager for SqliteTaskManager {
             }
         }
 
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         // Guarded by the status read above, so a concurrent close is not overwritten.
         let updated =
             sqlx::query("UPDATE tasks SET status = ?, result = ? WHERE id = ? AND status = ?")
@@ -244,16 +244,16 @@ impl TaskManager for SqliteTaskManager {
                 .bind(to_json_str(&previous)?)
                 .execute(&mut *tx)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         if updated.rows_affected() == 0 {
-            return Err(Error::InvalidInput(format!(
-                "task {id} changed concurrently, retry"
+            return Err(Error::Conflict(format!(
+                "task {id} changed meanwhile: read it again"
             )));
         }
         for change in &changes {
             record(&mut *tx, id, caller.alias(), change).await?;
         }
-        tx.commit().await.map_err(internal)?;
+        tx.commit().await.map_err(Error::internal)?;
         Ok(task)
     }
 
@@ -281,7 +281,7 @@ async fn record(
         .bind(to_json(change)?)
         .execute(db)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
     Ok(())
 }
 
@@ -303,14 +303,14 @@ struct Row {
 impl Row {
     fn into_task(self) -> Result<Task> {
         Ok(Task {
-            id: parse(&self.id)?,
+            id: parse_stored(&self.id)?,
             title: self.title,
             context: self.context,
             status: from_json(&format!("\"{}\"", self.status))?,
-            creator: parse(&self.creator)?,
+            creator: parse_stored(&self.creator)?,
             created_at: Timestamp::from_unix_millis(self.created_at)?,
-            parent_id: self.parent_id.as_deref().map(parse).transpose()?,
-            assignee: self.assignee.as_deref().map(parse).transpose()?,
+            parent_id: self.parent_id.as_deref().map(parse_stored).transpose()?,
+            assignee: self.assignee.as_deref().map(parse_stored).transpose()?,
             members: from_json(&self.members)?,
             deadline: self.deadline.map(Timestamp::from_unix_millis).transpose()?,
             result: self.result.as_deref().map(from_json).transpose()?,
@@ -329,19 +329,6 @@ fn to_json_str(value: &impl Serialize) -> Result<String> {
 
 fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
     serde_json::from_str(json).map_err(|e| Error::Internal(e.to_string()))
-}
-
-fn internal(error: sqlx::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
-fn parse<T: FromStr>(value: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|e: T::Err| Error::Internal(e.to_string()))
 }
 
 #[cfg(test)]

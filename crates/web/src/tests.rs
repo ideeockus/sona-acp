@@ -63,7 +63,12 @@ fn fetch(url: &str) -> FetchRequest {
 
 #[test]
 fn only_public_addresses_pass() {
-    let public = ["1.1.1.1", "93.184.216.34", "2606:4700::1111"];
+    let public = [
+        "1.1.1.1",
+        "93.184.216.34",
+        "2606:4700::1111",
+        "2002:5db8:d822::1",
+    ];
     let private = [
         "127.0.0.1",
         "10.0.0.5",
@@ -79,6 +84,14 @@ fn only_public_addresses_pass() {
         "::ffff:127.0.0.1",
         "64:ff9b::a00:1",
         "2001:db8::1",
+        "::7f00:1",
+        "::a00:5",
+        "2002:7f00:1::1",
+        "2002:a9fe:a9fe::1",
+        "2001:0:4136:e378::1",
+        "64:ff9b:1::a00:1",
+        "100::1",
+        "fec0::1",
     ];
     for ip in public {
         assert!(is_public(ip.parse::<IpAddr>().unwrap()), "{ip}");
@@ -120,7 +133,7 @@ async fn private_addresses_are_refused_and_journaled_even_behind_a_name() {
     let journal = journal.0.lock().unwrap();
     assert_eq!(journal.len(), 2);
     assert!(journal.iter().all(|e| e.decision == Some(Decision::Deny)));
-    assert_eq!(journal[1].path.as_deref(), Some("http://localhost:9000/"));
+    assert_eq!(journal[1].target.as_deref(), Some("http://localhost:9000/"));
 }
 
 #[tokio::test]
@@ -162,13 +175,17 @@ fn a_page_becomes_the_markdown_of_its_article() {
 
 #[test]
 fn a_long_page_comes_in_slices() {
-    let content = "я".repeat(PAGE_CHARS + 10);
-    let first = slice("u".to_owned(), None, &content, 0);
+    let page = Text {
+        url: "u".to_owned(),
+        title: None,
+        content: "я".repeat(PAGE_CHARS + 10),
+    };
+    let first = slice(&page, 0);
     assert_eq!(
         (first.content.chars().count(), first.next_offset),
         (PAGE_CHARS, Some(PAGE_CHARS))
     );
-    let second = slice("u".to_owned(), None, &content, PAGE_CHARS);
+    let second = slice(&page, PAGE_CHARS);
     assert_eq!(
         (second.content.chars().count(), second.next_offset),
         (10, None)
@@ -183,4 +200,37 @@ fn text_is_decoded_in_its_charset() {
     let page = [b"<meta charset=\"windows-1251\"><p>".as_slice(), &bytes].concat();
     assert!(decode(&page, "text/html").contains("Привет"));
     assert_eq!(decode("ok".as_bytes(), "text/plain"), "ok");
+}
+
+#[test]
+fn a_page_is_read_on_from_the_same_runs_copy() {
+    let (web, _) = web();
+    let request = fetch("https://example.com/long");
+    let text = |content: &str| {
+        Arc::new(Text {
+            url: request.url.clone(),
+            title: None,
+            content: content.to_owned(),
+        })
+    };
+    web.keep("run-a".to_owned(), &request, text("first copy"));
+    web.keep("run-a".to_owned(), &request, text("second copy"));
+    assert_eq!(
+        web.cached("run-a", &request).unwrap().content,
+        "second copy"
+    );
+    // Another Run, or the same address rendered, reads its own copy.
+    assert!(web.cached("run-b", &request).is_none());
+    let rendered = FetchRequest {
+        render: true,
+        ..fetch("https://example.com/long")
+    };
+    assert!(web.cached("run-a", &rendered).is_none());
+    for i in 0..CACHED_PAGES {
+        web.keep(format!("run-{i}"), &request, text("other"));
+    }
+    assert!(
+        web.cached("run-a", &request).is_none(),
+        "the oldest is dropped"
+    );
 }

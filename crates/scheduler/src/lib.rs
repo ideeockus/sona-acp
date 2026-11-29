@@ -11,7 +11,9 @@ use control_plane_common::registry::AgentDirectory;
 use control_plane_common::schedules::{
     NewSchedule, SCHEDULER, Schedule, ScheduleUpdate, Schedules,
 };
-use control_plane_common::{Alias, Caller, Error, MessageId, Result, ScheduleId, Timestamp};
+use control_plane_common::{
+    Alias, Caller, Error, MessageId, Result, ScheduleId, Timestamp, parse_stored,
+};
 use croner::Cron;
 use jiff::tz::TimeZone;
 use sqlx::SqlitePool;
@@ -110,7 +112,7 @@ impl Inner {
         .bind(now.as_unix_millis())
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         for row in due {
             let schedule = row.into_schedule()?;
             self.fire(&schedule, now).await?;
@@ -118,7 +120,7 @@ impl Inner {
         let next: Option<i64> = sqlx::query_scalar("SELECT MIN(next_fire_at) FROM schedules")
             .fetch_one(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         next.map(Timestamp::from_unix_millis).transpose()
     }
 
@@ -182,7 +184,7 @@ impl Inner {
         .bind(schedule.id.to_string())
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -195,7 +197,7 @@ impl Inner {
         .bind(now.as_unix_millis())
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         for row in missed {
             let schedule = row.into_schedule()?;
             self.record(
@@ -217,7 +219,7 @@ impl Inner {
             .bind(id.to_string())
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -247,7 +249,7 @@ impl Inner {
                 .bind(id.to_string())
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         row.ok_or_else(|| Error::NotFound(format!("schedule {id}")))?
             .into_schedule()
     }
@@ -266,7 +268,7 @@ impl Inner {
 #[async_trait]
 impl Schedules for SqliteScheduler {
     async fn create_schedule(&self, caller: &Caller, new: NewSchedule) -> Result<Schedule> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let inner = &self.inner;
         let timezone = new.timezone.unwrap_or_else(|| "UTC".to_owned());
         inner
@@ -289,24 +291,24 @@ impl Schedules for SqliteScheduler {
         .bind(next_fire(&new.cron, &timezone, now)?.as_unix_millis())
         .execute(&inner.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         inner.changed.notify_one();
         inner.get(id).await
     }
 
     async fn list_schedules(&self, caller: &Caller) -> Result<Vec<Schedule>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let rows: Vec<Row> = sqlx::query_as(&format!(
             "SELECT {COLUMNS} FROM schedules ORDER BY agent, created_at"
         ))
         .fetch_all(&self.inner.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_schedule).collect()
     }
 
     async fn get_schedule(&self, caller: &Caller, id: ScheduleId) -> Result<Schedule> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.inner.get(id).await
     }
 
@@ -316,7 +318,7 @@ impl Schedules for SqliteScheduler {
         id: ScheduleId,
         update: ScheduleUpdate,
     ) -> Result<Schedule> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let inner = &self.inner;
         let mut schedule = inner.get(id).await?;
         if let Some(cron) = update.cron {
@@ -366,18 +368,18 @@ impl Schedules for SqliteScheduler {
         .bind(id.to_string())
         .execute(&inner.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         inner.changed.notify_one();
         inner.get(id).await
     }
 
     async fn delete_schedule(&self, caller: &Caller, id: ScheduleId) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let deleted = sqlx::query("DELETE FROM schedules WHERE id = ?")
             .bind(id.to_string())
             .execute(&self.inner.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         if deleted.rows_affected() == 0 {
             return Err(Error::NotFound(format!("schedule {id}")));
         }
@@ -404,16 +406,6 @@ fn scheduler() -> Caller {
     }
 }
 
-fn require_operator(caller: &Caller) -> Result<()> {
-    match caller {
-        Caller::Operator { .. } => Ok(()),
-        other => Err(Error::Forbidden(format!(
-            "{} is not the operator",
-            other.alias()
-        ))),
-    }
-}
-
 #[derive(sqlx::FromRow)]
 struct Row {
     id: String,
@@ -432,8 +424,8 @@ struct Row {
 impl Row {
     fn into_schedule(self) -> Result<Schedule> {
         Ok(Schedule {
-            id: parse(&self.id)?,
-            agent: parse(&self.agent)?,
+            id: parse_stored(&self.id)?,
+            agent: parse_stored(&self.agent)?,
             cron: self.cron,
             timezone: self.timezone,
             subject: self.subject,
@@ -447,7 +439,7 @@ impl Row {
             last_message: self
                 .last_message
                 .as_deref()
-                .map(parse::<MessageId>)
+                .map(parse_stored::<MessageId>)
                 .transpose()?,
             next_fire_at: self
                 .next_fire_at
@@ -455,19 +447,6 @@ impl Row {
                 .transpose()?,
         })
     }
-}
-
-fn internal(error: sqlx::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
-fn parse<T: FromStr>(value: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|e: T::Err| Error::Internal(e.to_string()))
 }
 
 #[cfg(test)]

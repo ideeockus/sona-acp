@@ -1,9 +1,8 @@
 //! Runs as Agent Runtime keeps them, on SQLite (D33, D97).
 
 use control_plane_common::runtime::{RunFilter, RunOutcome, RunRecord, Usage};
-use control_plane_common::{Alias, CorrelationId, Error, Result, RunId, Timestamp};
+use control_plane_common::{Alias, CorrelationId, Error, Result, RunId, Timestamp, parse_stored};
 use sqlx::SqlitePool;
-use std::str::FromStr;
 
 /// The newest Runs a listing returns.
 const LIST_LIMIT: i64 = 100;
@@ -37,7 +36,7 @@ impl RunStore {
         .bind(outcome_str(run.outcome))
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -54,7 +53,7 @@ impl RunStore {
         .bind(run_id.to_string())
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -71,7 +70,7 @@ impl RunStore {
             .bind(run_id.to_string())
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -85,7 +84,7 @@ impl RunStore {
         .bind(Timestamp::now().as_unix_millis())
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -103,7 +102,7 @@ impl RunStore {
         .bind(since.map_or(0, Timestamp::as_unix_millis))
         .fetch_one(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok((to_u32(runs)?, to_u64(cost)?))
     }
 
@@ -115,7 +114,7 @@ impl RunStore {
                 .bind(since.as_unix_millis())
                 .fetch_one(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         to_u32(runs)
     }
 
@@ -133,7 +132,7 @@ impl RunStore {
         .bind(LIST_LIMIT)
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_record).collect()
     }
 
@@ -146,7 +145,7 @@ impl RunStore {
         .bind(run_id.to_string())
         .fetch_optional(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         row.ok_or_else(|| Error::NotFound(format!("run {run_id}")))?
             .into_record()
     }
@@ -171,12 +170,12 @@ struct Row {
 impl Row {
     fn into_record(self) -> Result<RunRecord> {
         Ok(RunRecord {
-            run_id: parse(&self.id)?,
-            agent: parse(&self.agent)?,
+            run_id: parse_stored(&self.id)?,
+            agent: parse_stored(&self.agent)?,
             card_version: u32::try_from(self.card_version)
                 .map_err(|e| Error::Internal(e.to_string()))?,
-            session: parse(&self.session)?,
-            correlation_id: parse(&self.correlation_id)?,
+            session: parse_stored(&self.session)?,
+            correlation_id: parse_stored(&self.correlation_id)?,
             started_at: Timestamp::from_unix_millis(self.started_at)?,
             finished_at: self
                 .finished_at
@@ -218,17 +217,4 @@ fn to_u64(value: i64) -> Result<u64> {
 
 fn to_u32(value: i64) -> Result<u32> {
     u32::try_from(value).map_err(|e| Error::Internal(e.to_string()))
-}
-
-fn internal(error: sqlx::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
-fn parse<T: FromStr>(value: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|e: T::Err| Error::Internal(e.to_string()))
 }

@@ -257,7 +257,7 @@ export interface TaskView {
 export interface JournalEntry {
   timestamp: Time;
   actor: Alias;
-  component: "gateway" | "runtime" | "broker" | "task_manager";
+  component: "gateway" | "runtime" | "broker" | "task_manager" | "file_storage" | "scheduler" | "memory" | "web";
   action: string;
   decision: "allow" | "deny" | null;
   result: "ok" | "error" | null;
@@ -265,5 +265,6 @@ export interface JournalEntry {
   run_id: string | null;
   correlation_id: string | null;
   task_id: string | null;
-  path: string | null;
+  /** What a tool call was about: a path, a URL, a search query. */
+  target: string | null;
 }

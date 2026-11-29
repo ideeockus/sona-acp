@@ -52,6 +52,8 @@ pub struct Limits {
     /// Runs one agent may start within `wake_window`, across all its chains.
     pub wakes_per_window: u32,
     pub wake_window: Duration,
+    /// How long one Run may work before it is aborted.
+    pub run_time: Duration,
 }
 
 impl Default for Limits {
@@ -61,6 +63,7 @@ impl Default for Limits {
             cost_per_chain_micros: 5_000_000,
             wakes_per_window: 20,
             wake_window: Duration::from_secs(10 * 60),
+            run_time: Duration::from_secs(2 * 60 * 60),
         }
     }
 }
@@ -139,6 +142,7 @@ impl Runtime {
     /// Then Runtime wakes agents that already have mail and follows Broker's
     /// notifications from there on (D15, D86).
     pub async fn start(&self) -> Result<()> {
+        self.inner.launcher.clean_up().await?;
         self.inner.credentials.revoke_all_run_tokens().await?;
         self.inner.runs.abandon_unfinished().await?;
         // Subscribe first, so a message stored while reconciling is not missed.
@@ -233,7 +237,7 @@ impl Inner {
                 run_id: None,
                 correlation_id,
                 task_id,
-                path: None,
+                target: None,
             })
             .await
     }
@@ -255,7 +259,7 @@ impl Inner {
 #[async_trait]
 impl RunControl for Runtime {
     async fn active_runs(&self, caller: &Caller) -> Result<Vec<ActiveRun>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let mut runs: Vec<ActiveRun> = self
             .inner
             .active()
@@ -267,7 +271,7 @@ impl RunControl for Runtime {
     }
 
     async fn abort_chain(&self, caller: &Caller, chain: CorrelationId) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         for (run, stop) in self.inner.active().values() {
             if run.correlation_id == chain {
                 stop.signal("the chain was stopped");
@@ -277,7 +281,7 @@ impl RunControl for Runtime {
     }
 
     async fn abort_agent(&self, caller: &Caller, agent: &Alias, reason: &str) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         if let Some((_, stop)) = self.inner.active().get(agent) {
             stop.signal(reason);
         }
@@ -285,17 +289,17 @@ impl RunControl for Runtime {
     }
 
     async fn runs(&self, caller: &Caller, filter: RunFilter) -> Result<Vec<RunRecord>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.inner.runs.list(&filter).await
     }
 
     async fn run(&self, caller: &Caller, run_id: RunId) -> Result<RunRecord> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.inner.runs.get(run_id).await
     }
 
     async fn transcript(&self, caller: &Caller, run_id: RunId) -> Result<Vec<TranscriptEntry>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let run = self.inner.runs.get(run_id).await?;
         let sessions = self.inner.agent_dir(&run.agent).join("sessions");
         let to = run.finished_at.unwrap_or_else(Timestamp::now);
@@ -303,7 +307,7 @@ impl RunControl for Runtime {
     }
 
     async fn models(&self, caller: &Caller) -> Result<Vec<ModelInfo>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let mut models = self.inner.models.lock().await;
         if let Some(models) = &*models {
             return Ok(models.clone());
@@ -312,15 +316,5 @@ impl RunControl for Runtime {
         let read = self.inner.read_models().await?;
         *models = Some(read.clone());
         Ok(read)
-    }
-}
-
-fn require_operator(caller: &Caller) -> Result<()> {
-    match caller {
-        Caller::Operator { .. } => Ok(()),
-        other => Err(Error::Forbidden(format!(
-            "{} is not the operator",
-            other.alias()
-        ))),
     }
 }

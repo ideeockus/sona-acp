@@ -25,7 +25,7 @@ pub mod web;
 
 pub use alias::{Alias, InvalidAlias};
 pub use caller::Caller;
-pub use error::{Error, Result};
+pub use error::{Error, Result, parse_stored};
 pub use ids::{CorrelationId, FileId, MemoryId, MessageId, RunId, ScheduleId, TaskId};
 pub use session::SessionKey;
 pub use timestamp::Timestamp;

@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {
     pub tool: String,
-    /// For file tools: the path already resolved by the extension inside the
-    /// agent's environment, where the files are (D76).
-    pub path: Option<String>,
+    /// What the call is about, the one argument that is recorded: for file tools the
+    /// path the extension resolved inside the agent's environment (D76), for the web
+    /// the URL or the search query.
+    pub target: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,7 +26,7 @@ pub enum Verdict {
 
 /// What our Pi extension calls on every tool call. Exposed through the external API.
 ///
-/// Arguments of the call never reach the Gateway, so they never reach the journal.
+/// Of the call's arguments only its target reaches the Gateway and the journal.
 #[async_trait]
 pub trait ToolGateway: Send + Sync {
     /// Agents only. Every call is recorded in Agent Journal, allowed or not.

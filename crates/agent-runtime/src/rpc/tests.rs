@@ -156,3 +156,15 @@ fn available_models_keep_what_the_picker_shows() {
     assert_eq!(models[1].name, "fake-1");
     assert_eq!(models[1].price.input, 0.0);
 }
+
+#[tokio::test]
+async fn a_line_past_the_limit_is_skipped_not_kept() {
+    let huge = format!(
+        "{{\"type\":\"agent_end\",\"messages\":\"{}\"}}\n",
+        "x".repeat(MAX_LINE)
+    );
+    let stream = format!("{huge}{{\"type\":\"agent_settled\"}}\n");
+    let mut reader = EventReader::new(stream.as_bytes());
+    assert_eq!(reader.next().await.unwrap(), Some(Event::AgentSettled));
+    assert_eq!(reader.next().await.unwrap(), None);
+}

@@ -39,7 +39,7 @@ impl FileJournal {
     /// Opens today's file in `dir`, compressing closed days and dropping expired ones.
     pub async fn open(dir: PathBuf, retention_days: u32, clock: Clock) -> Result<Self> {
         let state = blocking(move || {
-            std::fs::create_dir_all(&dir).map_err(io)?;
+            std::fs::create_dir_all(&dir).map_err(Error::internal)?;
             let day = files::day_of(clock());
             files::housekeep(&dir, day, retention_days)?;
             let file = files::open_day(&dir, day)?;
@@ -71,7 +71,9 @@ impl State {
             .map_err(|e| Error::Internal(e.to_string()))?;
         line.push('\n');
         // One write per line, so a crash can cut only the last line.
-        self.file.write_all(line.as_bytes()).map_err(io)
+        self.file
+            .write_all(line.as_bytes())
+            .map_err(Error::internal)
     }
 }
 
@@ -128,8 +130,4 @@ fn lock(state: &Mutex<State>) -> Result<std::sync::MutexGuard<'_, State>> {
     state
         .lock()
         .map_err(|_| Error::Internal("journal lock poisoned".to_owned()))
-}
-
-fn io(error: std::io::Error) -> Error {
-    Error::Internal(error.to_string())
 }

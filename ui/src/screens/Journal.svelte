@@ -61,7 +61,7 @@
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Time</th><th>Agent</th><th>Action</th><th>Path</th><th>Outcome</th><th>Reason</th><th>Run</th></tr>
+          <tr><th>Time</th><th>Agent</th><th>Action</th><th>Target</th><th>Outcome</th><th>Reason</th><th>Run</th></tr>
         </thead>
         <tbody class="mono">
           {#each shown as e, i (i)}
@@ -69,8 +69,8 @@
             <tr>
               <td class="muted nowrap">{clock(e.timestamp)}</td>
               <td class="plain"><span class="agent" style="--hue: {hue(e.actor) ?? 28}">{e.actor}</span></td>
-              <td>{e.action} <span class="muted small">{e.component.replace("_", " ")}</span></td>
-              <td class="muted path">{e.path ?? ""}</td>
+              <td>{e.action} <span class="muted small">{e.component.replaceAll("_", " ")}</span></td>
+              <td class="muted target">{e.target ?? ""}</td>
               <td class:failed={bad} class:muted={!bad}>{e.decision ?? e.result ?? ""}</td>
               <td class:failed={bad} class="reason" title={e.reason ?? undefined}>{e.reason ? firstLine(e.reason) : ""}</td>
               <td>{#if e.run_id}<a class="muted" href="/runs/{e.run_id}">{short(e.run_id)}</a>{/if}</td>
@@ -107,7 +107,7 @@
     font-family: var(--sans);
     font-size: 13px;
   }
-  .path,
+  .target,
   .reason {
     overflow-wrap: anywhere;
     max-width: 320px;

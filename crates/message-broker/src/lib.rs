@@ -11,10 +11,10 @@ use control_plane_common::registry::{AdapterDirectory, AgentDirectory, AgentStat
 use control_plane_common::schedules::SCHEDULER;
 use control_plane_common::{
     Alias, Caller, CorrelationId, Error, MessageId, Result, SessionKey, TaskId, Timestamp,
+    parse_stored,
 };
 use sqlx::{SqliteExecutor, SqlitePool};
 use std::collections::{BTreeMap, HashSet};
-use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -143,10 +143,10 @@ impl SqliteBroker {
                 .bind(original.to_string())
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         let found = found
             .ok_or_else(|| Error::InvalidInput(format!("no message {original} to reply to")))?;
-        parse(&found)
+        parse_stored(&found)
     }
 
     /// Where a message between `operator` and `agent` stands, and its chain.
@@ -164,7 +164,7 @@ impl SqliteBroker {
         .bind(id.to_string())
         .fetch_optional(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         found.ok_or_else(|| Error::NotFound(format!("message {id} with {agent}")))
     }
 
@@ -182,7 +182,7 @@ impl SqliteBroker {
         .bind(chain)
         .fetch_one(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         u32::try_from(unread).map_err(|e| Error::Internal(e.to_string()))
     }
 
@@ -193,7 +193,7 @@ impl SqliteBroker {
         .bind(seq)
         .fetch_one(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         row.into_message()
     }
 
@@ -219,8 +219,8 @@ impl SqliteBroker {
         let chains: Vec<String> = sqlx::query_scalar("SELECT correlation_id FROM stopped_chains")
             .fetch_all(&self.pool)
             .await
-            .map_err(internal)?;
-        chains.iter().map(|c| parse(c)).collect()
+            .map_err(Error::internal)?;
+        chains.iter().map(|c| parse_stored(c)).collect()
     }
 
     /// Unread messages of a recipient, oldest first.
@@ -236,7 +236,7 @@ impl SqliteBroker {
         .bind(recipient.as_str())
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_message).collect()
     }
 }
@@ -332,7 +332,7 @@ impl MessageBroker for SqliteBroker {
         .bind(stored.external)
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
 
         // Only agents are notified. The operator reads their inbox through the CLI.
         if self.directory.agent(&stored.to).await.is_ok() {
@@ -352,7 +352,7 @@ impl MessageBroker for SqliteBroker {
     }
 
     async fn conversations(&self, caller: &Caller) -> Result<Vec<Conversation>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let operator = caller.alias().as_str();
         let latest: Vec<(String, i64)> = sqlx::query_as(
             "SELECT CASE WHEN sender = ?1 THEN recipient ELSE sender END AS agent, MAX(seq)
@@ -362,13 +362,13 @@ impl MessageBroker for SqliteBroker {
         .bind(operator)
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
 
         let mut conversations = Vec::new();
         for (agent, seq) in latest {
             conversations.push(Conversation {
                 unread: self.unread_from(operator, &agent, None).await?,
-                agent: parse(&agent)?,
+                agent: parse_stored(&agent)?,
                 last: self.message_at(seq).await?,
             });
         }
@@ -376,7 +376,7 @@ impl MessageBroker for SqliteBroker {
     }
 
     async fn threads(&self, caller: &Caller, agent: &Alias) -> Result<Vec<Thread>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let operator = caller.alias().as_str();
         let chains: Vec<(String, i64, i64, String)> = sqlx::query_as(&format!(
             "SELECT correlation_id, MIN(seq), MAX(seq), group_concat(DISTINCT session)
@@ -388,7 +388,7 @@ impl MessageBroker for SqliteBroker {
         .bind(THREADS)
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
 
         let mut threads = Vec::new();
         for (chain, first, last, sessions) in chains {
@@ -396,8 +396,11 @@ impl MessageBroker for SqliteBroker {
                 unread: self
                     .unread_from(operator, agent.as_str(), Some(&chain))
                     .await?,
-                chain: parse(&chain)?,
-                sessions: sessions.split(',').map(parse).collect::<Result<_>>()?,
+                chain: parse_stored(&chain)?,
+                sessions: sessions
+                    .split(',')
+                    .map(parse_stored)
+                    .collect::<Result<_>>()?,
                 first: self.message_at(first).await?,
                 last: self.message_at(last).await?,
             });
@@ -412,7 +415,7 @@ impl MessageBroker for SqliteBroker {
         chain: Option<CorrelationId>,
         before: Option<MessageId>,
     ) -> Result<Vec<Message>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let operator = caller.alias().as_str();
         let before = match before {
             Some(id) => self.seq_in_conversation(operator, agent, id).await?.0,
@@ -430,13 +433,13 @@ impl MessageBroker for SqliteBroker {
         .bind(chain.map(|c| c.to_string()))
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.reverse();
         rows.into_iter().map(Row::into_message).collect()
     }
 
     async fn mark_read(&self, caller: &Caller, agent: &Alias, up_to: MessageId) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let operator = caller.alias().as_str();
         let (seq, chain) = self.seq_in_conversation(operator, agent, up_to).await?;
         sqlx::query(
@@ -449,7 +452,7 @@ impl MessageBroker for SqliteBroker {
         .bind(seq)
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(())
     }
 }
@@ -470,11 +473,11 @@ impl InboxDelivery for SqliteBroker {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
 
         let mut agents = Vec::new();
         for recipient in recipients {
-            let alias: Alias = parse(&recipient)?;
+            let alias: Alias = parse_stored(&recipient)?;
             if self.works(&alias).await? {
                 agents.push(alias);
             }
@@ -491,7 +494,7 @@ impl InboxDelivery for SqliteBroker {
                 .bind(agent.as_str())
                 .fetch_all(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         let stuck: HashSet<String> = stuck.into_iter().collect();
         let mut unread = self.deliverable(agent).await?;
         unread.retain(|m| !stuck.contains(&m.session().to_string()));
@@ -526,15 +529,15 @@ impl InboxDelivery for SqliteBroker {
         .bind(session.to_string())
         .fetch_optional(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         let seq = seq.ok_or_else(|| {
             Error::InvalidInput(format!("message {up_to} is not in this session of {agent}"))
         })?;
 
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         move_cursor(&mut *tx, agent, session, seq).await?;
         forget_failures(&mut *tx, agent, session).await?;
-        tx.commit().await.map_err(internal)
+        tx.commit().await.map_err(Error::internal)
     }
 
     async fn record_failure(&self, agent: &Alias, session: SessionKey, error: &str) -> Result<u32> {
@@ -549,7 +552,7 @@ impl InboxDelivery for SqliteBroker {
         .bind(error)
         .fetch_one(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         u32::try_from(count).map_err(|e| Error::Internal(e.to_string()))
     }
 
@@ -560,7 +563,7 @@ impl InboxDelivery for SqliteBroker {
                 .bind(session.to_string())
                 .execute(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(Error::Internal(format!(
                 "{session} of {agent} has no failures to stop on"
@@ -575,7 +578,7 @@ impl InboxDelivery for SqliteBroker {
                 .bind(chain.to_string())
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         Ok(found.is_some())
     }
 
@@ -590,7 +593,7 @@ impl InboxDelivery for SqliteBroker {
         .bind(reason)
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -600,7 +603,7 @@ impl InboxDelivery for SqliteBroker {
                 .bind(chain.to_string())
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         at.map(Timestamp::from_unix_millis).transpose()
     }
 
@@ -613,7 +616,7 @@ impl InboxDelivery for SqliteBroker {
         .bind(message.to_string())
         .fetch_optional(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         read.ok_or_else(|| Error::NotFound(format!("message {message}")))
     }
 }
@@ -621,7 +624,7 @@ impl InboxDelivery for SqliteBroker {
 #[async_trait]
 impl DeliveryControl for SqliteBroker {
     async fn inbox_status(&self, caller: &Caller) -> Result<Vec<InboxStatus>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let unread: Vec<(String, i64)> = sqlx::query_as(
             "SELECT m.recipient, COUNT(*)
              FROM messages m
@@ -631,14 +634,14 @@ impl DeliveryControl for SqliteBroker {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         let failures: Vec<(String, String, i64, String, i64)> = sqlx::query_as(
             "SELECT recipient, session, count, last_error, stuck FROM failures
              ORDER BY recipient, session",
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
 
         let mut inboxes = BTreeMap::new();
         for (recipient, count) in unread {
@@ -649,7 +652,7 @@ impl DeliveryControl for SqliteBroker {
             inbox(&mut inboxes, &recipient)?
                 .failing
                 .push(FailingSession {
-                    session: parse(&session)?,
+                    session: parse_stored(&session)?,
                     failures: u32::try_from(count).map_err(|e| Error::Internal(e.to_string()))?,
                     last_error,
                     stuck: stuck != 0,
@@ -667,7 +670,7 @@ impl DeliveryControl for SqliteBroker {
     }
 
     async fn retry(&self, caller: &Caller, agent: &Alias, session: SessionKey) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         if forget_failures(&self.pool, agent, session).await? == 0 {
             return Err(Error::NotFound(format!("failures of {agent} in {session}")));
         }
@@ -676,7 +679,7 @@ impl DeliveryControl for SqliteBroker {
     }
 
     async fn skip(&self, caller: &Caller, agent: &Alias, session: SessionKey) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let mut unread = self.unread(agent).await?;
         unread.retain(|m| m.session() == session);
         let newest = unread.last().map(|m| m.id);
@@ -686,7 +689,7 @@ impl DeliveryControl for SqliteBroker {
     }
 
     async fn stop_chain(&self, caller: &Caller, chain: CorrelationId) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         sqlx::query(
             "INSERT INTO stopped_chains (correlation_id, stopped_at) VALUES (?, ?)
              ON CONFLICT (correlation_id) DO NOTHING",
@@ -695,18 +698,18 @@ impl DeliveryControl for SqliteBroker {
         .bind(Timestamp::now().as_unix_millis())
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(())
     }
 
     async fn resume_chain(&self, caller: &Caller, chain: CorrelationId) -> Result<()> {
-        require_operator(caller)?;
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        caller.require_operator()?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         let deleted = sqlx::query("DELETE FROM stopped_chains WHERE correlation_id = ?")
             .bind(chain.to_string())
             .execute(&mut *tx)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         if deleted.rows_affected() == 0 {
             return Err(Error::NotFound(format!("stopped chain {chain}")));
         }
@@ -719,8 +722,8 @@ impl DeliveryControl for SqliteBroker {
         .bind(Timestamp::now().as_unix_millis())
         .execute(&mut *tx)
         .await
-        .map_err(internal)?;
-        tx.commit().await.map_err(internal)?;
+        .map_err(Error::internal)?;
+        tx.commit().await.map_err(Error::internal)?;
         // Whoever has mail in the chain gets it now.
         let recipients: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT m.recipient
@@ -731,9 +734,9 @@ impl DeliveryControl for SqliteBroker {
         .bind(chain.to_string())
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         for recipient in recipients {
-            let alias: Alias = parse(&recipient)?;
+            let alias: Alias = parse_stored(&recipient)?;
             if self.works(&alias).await? {
                 let _ = self.notifications.send(alias);
             }
@@ -742,17 +745,17 @@ impl DeliveryControl for SqliteBroker {
     }
 
     async fn stopped_chains(&self, caller: &Caller) -> Result<Vec<StoppedChain>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
             "SELECT correlation_id, stopped_at, reason FROM stopped_chains ORDER BY stopped_at",
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter()
             .map(|(chain, stopped_at, reason)| {
                 Ok(StoppedChain {
-                    chain: parse(&chain)?,
+                    chain: parse_stored(&chain)?,
                     stopped_at: Timestamp::from_unix_millis(stopped_at)?,
                     reason,
                 })
@@ -761,7 +764,7 @@ impl DeliveryControl for SqliteBroker {
     }
 
     async fn deliver_pending(&self, caller: &Caller, agent: &Alias) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         if self.next_batch(agent).await?.is_some() {
             let _ = self.notifications.send(agent.clone());
         }
@@ -774,7 +777,7 @@ fn inbox<'a>(
     inboxes: &'a mut BTreeMap<Alias, InboxStatus>,
     recipient: &str,
 ) -> Result<&'a mut InboxStatus> {
-    let agent: Alias = parse(recipient)?;
+    let agent: Alias = parse_stored(recipient)?;
     Ok(inboxes.entry(agent.clone()).or_insert_with(|| InboxStatus {
         agent,
         unread: 0,
@@ -797,7 +800,7 @@ async fn move_cursor(
     .bind(seq)
     .execute(db)
     .await
-    .map_err(internal)?;
+    .map_err(Error::internal)?;
     Ok(())
 }
 
@@ -812,18 +815,8 @@ async fn forget_failures(
         .bind(session.to_string())
         .execute(db)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
     Ok(deleted.rows_affected())
-}
-
-fn require_operator(caller: &Caller) -> Result<()> {
-    match caller {
-        Caller::Operator { .. } => Ok(()),
-        other => Err(Error::Forbidden(format!(
-            "{} is not the operator",
-            other.alias()
-        ))),
-    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -844,33 +837,20 @@ struct Row {
 impl Row {
     fn into_message(self) -> Result<Message> {
         Ok(Message {
-            id: parse(&self.id)?,
-            from: parse(&self.sender)?,
-            to: parse(&self.recipient)?,
+            id: parse_stored(&self.id)?,
+            from: parse_stored(&self.sender)?,
+            to: parse_stored(&self.recipient)?,
             body: self.body,
             subject: self.subject,
-            task_id: self.task_id.as_deref().map(parse).transpose()?,
-            in_reply_to: self.in_reply_to.as_deref().map(parse).transpose()?,
-            correlation_id: parse(&self.correlation_id)?,
+            task_id: self.task_id.as_deref().map(parse_stored).transpose()?,
+            in_reply_to: self.in_reply_to.as_deref().map(parse_stored).transpose()?,
+            correlation_id: parse_stored(&self.correlation_id)?,
             created_at: Timestamp::from_unix_millis(self.created_at)?,
             attachments: serde_json::from_str(&self.attachments)
                 .map_err(|e| Error::Internal(e.to_string()))?,
             external: self.external,
         })
     }
-}
-
-fn internal(error: sqlx::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
-fn parse<T: FromStr>(value: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|e: T::Err| Error::Internal(e.to_string()))
 }
 
 #[cfg(test)]

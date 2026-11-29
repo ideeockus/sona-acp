@@ -14,6 +14,7 @@ pub enum Component {
     TaskManager,
     FileStorage,
     Scheduler,
+    Memory,
     Web,
 }
 
@@ -33,7 +34,7 @@ pub enum Outcome {
 
 /// What happened, as a component reports it (D42). Journal adds the time.
 ///
-/// Tool arguments and results never go here.
+/// Tool results never go here, and of a call's arguments only its target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub actor: Alias,
@@ -46,10 +47,10 @@ pub struct Event {
     pub run_id: Option<RunId>,
     pub correlation_id: Option<CorrelationId>,
     pub task_id: Option<TaskId>,
-    /// The file a file tool asked for, as the extension resolved it (D76, D102).
-    /// Missing in entries written before.
-    #[serde(default)]
-    pub path: Option<String>,
+    /// What a tool call was about: the file as the extension resolved it (D76, D102),
+    /// the URL, the search query. Entries written before named it `path` or lack it.
+    #[serde(default, alias = "path")]
+    pub target: Option<String>,
 }
 
 impl Event {
@@ -76,7 +77,7 @@ impl Event {
             run_id,
             correlation_id,
             task_id: None,
-            path: None,
+            target: None,
         }
     }
 }
@@ -167,13 +168,17 @@ mod tests {
             entry
         );
 
-        // Entries written before paths were recorded still read.
+        // Entries written before targets were recorded still read, and so do those
+        // that called it `path`.
         let mut before = json;
-        before.as_object_mut().unwrap().remove("path");
+        before.as_object_mut().unwrap().remove("target");
         assert_eq!(
-            serde_json::from_value::<JournalEntry>(before).unwrap(),
+            serde_json::from_value::<JournalEntry>(before.clone()).unwrap(),
             entry
         );
+        before["path"] = "/agent/work/a.md".into();
+        let named_path = serde_json::from_value::<JournalEntry>(before).unwrap();
+        assert_eq!(named_path.event.target.as_deref(), Some("/agent/work/a.md"));
     }
 
     #[test]

@@ -22,7 +22,9 @@ pub async fn fetch(url: &str, git_ref: &str, dir: &Path) -> Result<String> {
     if git_ref.starts_with('-') || git_ref.contains(char::is_whitespace) {
         return Err(Error::InvalidInput(format!("{git_ref:?} is not a git ref")));
     }
-    tokio::fs::create_dir_all(dir).await.map_err(io)?;
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(Error::internal)?;
     git(dir, &["init", "-q"]).await?;
     git(
         dir,
@@ -71,8 +73,4 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String> {
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn io(error: std::io::Error) -> Error {
-    Error::Internal(error.to_string())
 }

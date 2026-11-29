@@ -3,7 +3,10 @@
 // pointed when the operator opens the thread.
 import MarkdownIt from "markdown-it";
 
-const md = new MarkdownIt({ html: false, linkify: false, breaks: true }).disable("image");
+const md = new MarkdownIt({ html: false, linkify: true, breaks: true }).disable("image");
+// Bare addresses become links only when written out with their scheme: "notes.md" or
+// "a@b.c" in an agent's text stays text. markdown-it refuses javascript: and data: links.
+md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 
 const renderLink = md.renderer.rules.link_open ?? ((tokens, i, options, _env, self) => self.renderToken(tokens, i, options));
 md.renderer.rules.link_open = (tokens, i, options, env, self) => {

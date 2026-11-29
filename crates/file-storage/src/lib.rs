@@ -13,9 +13,8 @@ use control_plane_common::files::{FileInfo, FileStorage, MAX_FILE_BYTES};
 use control_plane_common::journal::{Component, Decision, Event, JournalWriter};
 use control_plane_common::registry::Credentials;
 use control_plane_common::tasks::TaskManager;
-use control_plane_common::{Alias, Caller, Error, FileId, Result, TaskId, Timestamp};
+use control_plane_common::{Alias, Caller, Error, FileId, Result, TaskId, Timestamp, parse_stored};
 use sqlx::SqlitePool;
-use std::str::FromStr;
 use std::sync::Arc;
 
 /// Files one listing returns.
@@ -68,7 +67,7 @@ impl SqliteFileStorage {
             .bind(file.to_string())
             .fetch_optional(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         let info = row.ok_or_else(missing)?.into_info()?;
         if matches!(caller, Caller::Operator { .. }) || &info.owner == caller.alias() {
             return Ok(info);
@@ -79,7 +78,7 @@ impl SqliteFileStorage {
                 .bind(caller.alias().as_str())
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         if shared.is_some() {
             return Ok(info);
         }
@@ -171,7 +170,7 @@ impl FileStorage for SqliteFileStorage {
         .bind(info.created_at.as_unix_millis())
         .execute(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         Ok(info)
     }
 
@@ -213,7 +212,7 @@ impl FileStorage for SqliteFileStorage {
                 .await
             }
         }
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_info).collect()
     }
 
@@ -233,7 +232,7 @@ impl FileStorage for SqliteFileStorage {
                 .bind(with.as_str())
                 .execute(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         }
         Ok(shared)
     }
@@ -337,28 +336,15 @@ struct Row {
 impl Row {
     fn into_info(self) -> Result<FileInfo> {
         Ok(FileInfo {
-            id: parse(&self.id)?,
+            id: parse_stored(&self.id)?,
             name: self.name,
             size: u64::try_from(self.size).map_err(|e| Error::Internal(e.to_string()))?,
             content_type: self.content_type,
-            owner: parse(&self.owner)?,
-            task_id: self.task_id.as_deref().map(parse).transpose()?,
+            owner: parse_stored(&self.owner)?,
+            task_id: self.task_id.as_deref().map(parse_stored).transpose()?,
             created_at: Timestamp::from_unix_millis(self.created_at)?,
         })
     }
-}
-
-fn internal(error: sqlx::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
-fn parse<T: FromStr>(value: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|e: T::Err| Error::Internal(e.to_string()))
 }
 
 #[cfg(test)]

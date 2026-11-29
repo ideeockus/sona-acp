@@ -1,7 +1,6 @@
 //! Day files: naming, compression, retention and reading.
 
-use crate::io;
-use control_plane_common::{Result, Timestamp};
+use control_plane_common::{Error, Result, Timestamp};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -25,7 +24,7 @@ pub fn open_day(dir: &Path, day: Date) -> Result<File> {
         .create(true)
         .append(true)
         .open(dir.join(format!("{day}{OPEN}")))
-        .map_err(io)
+        .map_err(Error::internal)
 }
 
 /// Compresses every closed day and deletes compressed days older than the retention.
@@ -38,7 +37,7 @@ pub fn housekeep(dir: &Path, today: Date, retention_days: u32) -> Result<()> {
         let name = file_name(&path);
         if name.ends_with(CLOSED) {
             if day < oldest_kept {
-                fs::remove_file(&path).map_err(io)?;
+                fs::remove_file(&path).map_err(Error::internal)?;
             }
         } else if day < today {
             compress(&path)?;
@@ -53,7 +52,7 @@ pub fn all_days(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub fn read_lines(path: &Path) -> Result<Vec<String>> {
-    let file = File::open(path).map_err(io)?;
+    let file = File::open(path).map_err(Error::internal)?;
     let reader: Box<dyn Read> = if file_name(path).ends_with(CLOSED) {
         Box::new(GzDecoder::new(file))
     } else {
@@ -62,14 +61,14 @@ pub fn read_lines(path: &Path) -> Result<Vec<String>> {
     BufReader::new(reader)
         .lines()
         .collect::<std::io::Result<_>>()
-        .map_err(io)
+        .map_err(Error::internal)
 }
 
 /// Day files in `dir` with their dates, oldest first. Other files are ignored.
 fn days(dir: &Path) -> Result<Vec<(Date, PathBuf)>> {
     let mut days = Vec::new();
-    for entry in fs::read_dir(dir).map_err(io)? {
-        let path = entry.map_err(io)?.path();
+    for entry in fs::read_dir(dir).map_err(Error::internal)? {
+        let path = entry.map_err(Error::internal)?.path();
         let name = file_name(&path);
         let stem = name
             .strip_suffix(CLOSED)
@@ -87,13 +86,23 @@ fn compress(path: &Path) -> Result<()> {
     let closed = path.with_extension("jsonl.gz");
     if !closed.exists() {
         let partial = path.with_extension("jsonl.gz.partial");
-        let mut encoder =
-            GzEncoder::new(File::create(&partial).map_err(io)?, Compression::default());
-        std::io::copy(&mut File::open(path).map_err(io)?, &mut encoder).map_err(io)?;
-        encoder.finish().map_err(io)?.sync_all().map_err(io)?;
-        fs::rename(&partial, &closed).map_err(io)?;
+        let mut encoder = GzEncoder::new(
+            File::create(&partial).map_err(Error::internal)?,
+            Compression::default(),
+        );
+        std::io::copy(
+            &mut File::open(path).map_err(Error::internal)?,
+            &mut encoder,
+        )
+        .map_err(Error::internal)?;
+        encoder
+            .finish()
+            .map_err(Error::internal)?
+            .sync_all()
+            .map_err(Error::internal)?;
+        fs::rename(&partial, &closed).map_err(Error::internal)?;
     }
-    fs::remove_file(path).map_err(io)
+    fs::remove_file(path).map_err(Error::internal)
 }
 
 fn file_name(path: &Path) -> &str {

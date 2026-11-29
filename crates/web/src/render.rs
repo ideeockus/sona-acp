@@ -35,10 +35,10 @@ pub struct RenderConfig {
     pub image: String,
     /// The Docker network agents join; the browser joins it too (D88).
     pub network: Option<String>,
-    /// Where the proxy listens: next to the API, on the host.
+    /// Where the proxy listens: on the API's address; port 0 lets the OS pick one.
     pub listen: SocketAddr,
-    /// The proxy as the container sees it, e.g. `host.docker.internal:7701`.
-    pub reach: String,
+    /// The host as the container sees it, e.g. `host.docker.internal`.
+    pub reach_host: String,
 }
 
 pub struct Renderer {
@@ -52,15 +52,16 @@ pub struct Renderer {
 impl Renderer {
     /// Starts the proxy; it runs for the control plane's lifetime.
     pub async fn start(config: RenderConfig) -> Result<Self> {
-        let listener = TcpListener::bind(config.listen)
-            .await
-            .map_err(|e| Error::Internal(format!("render proxy on {}: {e}", config.listen)))?;
+        let failed =
+            |e: std::io::Error| Error::Internal(format!("render proxy on {}: {e}", config.listen));
+        let listener = TcpListener::bind(config.listen).await.map_err(failed)?;
+        let port = listener.local_addr().map_err(failed)?.port();
         let tokens = Arc::new(Mutex::new(HashSet::new()));
         tokio::spawn(accept(listener, tokens.clone()));
         Ok(Self {
             image: config.image,
             network: config.network,
-            reach: config.reach,
+            reach: format!("{}:{port}", config.reach_host),
             tokens,
         })
     }
@@ -187,8 +188,13 @@ fn token() -> String {
 
 async fn accept(listener: TcpListener, tokens: Arc<Mutex<HashSet<String>>>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            continue;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            // Out of descriptors, most likely: wait for some to free up rather than spin.
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
         };
         let tokens = tokens.clone();
         tokio::spawn(async move {

@@ -28,13 +28,13 @@ impl Gateway {
         let reads_a_skill = call.tool == "read"
             && !card.skills.is_empty()
             && call
-                .path
+                .target
                 .as_deref()
                 .is_some_and(|p| std::path::Path::new(p).starts_with(SKILLS_DIR));
         if !card.may_use(&call.tool) && !reads_a_skill {
             return Ok(deny(format!("{} is not granted", call.tool)));
         }
-        Ok(match paths::check(&call.tool, call.path.as_deref()) {
+        Ok(match paths::check(&call.tool, call.target.as_deref()) {
             Ok(()) => Verdict::Allow,
             Err(reason) => deny(reason),
         })
@@ -60,7 +60,7 @@ impl ToolGateway for Gateway {
             .record(Event {
                 decision: Some(decision),
                 reason,
-                path: call.path,
+                target: call.target,
                 ..Event::new(caller, Component::Gateway, call.tool)
             })
             .await?;

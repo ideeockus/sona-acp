@@ -15,13 +15,17 @@ use control_plane_common::{
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
+use tokio::time::{Instant, sleep_until};
 
 /// Pi closed its output before the Run's work was done.
 const EXITED_EARLY: &str = "Pi exited before settling";
 /// The exit code of a process killed by SIGKILL.
 const KILLED: i32 = 137;
+/// How long an aborted Pi has to settle before it is killed.
+const ABORT_GRACE: Duration = Duration::from_secs(30);
 
 type Commands = CommandWriter<Box<dyn AsyncWrite + Send + Unpin>>;
 type Events = EventReader<Box<dyn AsyncRead + Send + Unpin>>;
@@ -187,12 +191,8 @@ impl Inner {
                 limits.runs_per_chain
             )));
         }
-        if cost >= limits.cost_per_chain_micros {
-            return Ok(Some(format!(
-                "the chain reached its limit of {} (spent {})",
-                dollars(limits.cost_per_chain_micros),
-                dollars(cost)
-            )));
+        if let Some(reason) = self.over_budget(cost) {
+            return Ok(Some(reason));
         }
         let window = i64::try_from(limits.wake_window.as_millis())
             .map_err(|e| Error::Internal(e.to_string()))?;
@@ -207,6 +207,31 @@ impl Inner {
             )));
         }
         Ok(None)
+    }
+
+    fn over_budget(&self, cost: u64) -> Option<String> {
+        let limit = self.config.limits.cost_per_chain_micros;
+        (cost >= limit).then(|| {
+            format!(
+                "the chain reached its limit of {} (spent {})",
+                dollars(limit),
+                dollars(cost)
+            )
+        })
+    }
+
+    /// Halts the chain mid-Run once its spending reaches the limit (D100); the reason,
+    /// for the Run to stop with too.
+    async fn halt_if_over_budget(&self, run: &Run) -> Result<Option<String>> {
+        let since = self.inbox.resumed_at(run.correlation_id).await?;
+        let (_, cost) = self.runs.chain_spent(run.correlation_id, since).await?;
+        let Some(reason) = self.over_budget(cost) else {
+            return Ok(None);
+        };
+        self.inbox.halt_chain(run.correlation_id, &reason).await?;
+        self.record(run, "chain_halted", None, Some(reason.clone()))
+            .await?;
+        Ok(Some(reason))
     }
 
     /// Records the start, issues the token and runs Pi; the token dies with the Run.
@@ -247,7 +272,9 @@ impl Inner {
         let sessions = agent_dir.join("sessions");
         let pi_dir = run.dir.join("pi");
         for dir in [&work, &sessions] {
-            tokio::fs::create_dir_all(dir).await.map_err(io)?;
+            tokio::fs::create_dir_all(dir)
+                .await
+                .map_err(Error::internal)?;
         }
         self.prepare_pi_dir(&pi_dir).await?;
 
@@ -332,6 +359,13 @@ impl Inner {
         // An abort before Pi starts working is a no-op, and the prompt would run anyway:
         // a stop that early is sent once Pi starts (D27).
         let mut working = false;
+        let tools = run.card.tools();
+        let run_time = self.config.limits.run_time;
+        // Past it the Run is aborted; once aborting, past it Pi is killed.
+        let mut deadline = Instant::now() + run_time;
+        // A Run out of time fails rather than stops: its messages are retried after a
+        // pause and the session ends stuck, instead of a new Run starting at once.
+        let mut timed_out = None;
 
         loop {
             tokio::select! {
@@ -340,6 +374,10 @@ impl Inner {
                         model_error = message.model_error();
                         if let Some(usage) = &message.usage {
                             self.runs.add_usage(run.run_id, usage.to_usage()).await?;
+                            if !stopping && let Some(reason) = self.halt_if_over_budget(run).await? {
+                                stop.signal(&reason);
+                                abort(commands, working, &mut stopping, &mut deadline).await?;
+                            }
                         }
                     }
                     Some(Event::AgentStart) => {
@@ -348,14 +386,23 @@ impl Inner {
                             commands.send(&Command::Abort).await?;
                         }
                     }
-                    Some(Event::AgentSettled) if stopping => return Ok(Ended::Stopped),
+                    Some(Event::AgentSettled) if stopping => {
+                        return match timed_out {
+                            Some(reason) => Err(Error::Internal(reason)),
+                            None => Ok(Ended::Stopped),
+                        };
+                    }
                     Some(Event::AgentSettled) => {
                         return match model_error {
                             Some(error) => Err(Error::Internal(format!("the model failed: {error}"))),
                             None => Ok(Ended::Settled(last)),
                         };
                     }
-                    Some(Event::ToolExecutionEnd { tool_name, is_error, .. }) => {
+                    // Anything in the container can print to Pi's stdout (G13): only a
+                    // tool the agent has becomes a Journal record in Runtime's name.
+                    Some(Event::ToolExecutionEnd { tool_name, is_error, .. })
+                        if tools.contains(&tool_name.as_str()) =>
+                    {
                         let result = if is_error { Outcome::Error } else { Outcome::Ok };
                         self.record(run, &tool_name, Some(result), None).await?;
                     }
@@ -367,10 +414,20 @@ impl Inner {
                     None => return Err(Error::Internal(EXITED_EARLY.to_owned())),
                 },
                 () = stop.notify.notified(), if !stopping => {
-                    stopping = true;
-                    if working {
-                        commands.send(&Command::Abort).await?;
+                    abort(commands, working, &mut stopping, &mut deadline).await?;
+                }
+                () = sleep_until(deadline) => {
+                    if stopping {
+                        return Err(Error::Internal(format!(
+                            "Pi did not stop within {} s of the abort",
+                            ABORT_GRACE.as_secs()
+                        )));
                     }
+                    timed_out = Some(format!(
+                        "the Run reached its limit of {} minutes",
+                        run_time.as_secs() / 60
+                    ));
+                    abort(commands, working, &mut stopping, &mut deadline).await?;
                 }
                 () = wake.notified(), if !stopping => {
                     let fresh: Vec<Message> = self
@@ -456,11 +513,13 @@ impl Inner {
 
     /// Pi's directory, with our providers in it (D62).
     pub(crate) async fn prepare_pi_dir(&self, pi_dir: &Path) -> Result<()> {
-        tokio::fs::create_dir_all(pi_dir).await.map_err(io)?;
+        tokio::fs::create_dir_all(pi_dir)
+            .await
+            .map_err(Error::internal)?;
         if let Some(models) = &self.config.models_json {
             tokio::fs::copy(models, pi_dir.join("models.json"))
                 .await
-                .map_err(io)?;
+                .map_err(Error::internal)?;
         }
         Ok(())
     }
@@ -493,6 +552,22 @@ impl Inner {
     }
 }
 
+/// Starts a stop: Pi is aborted now if it works, else once it starts (D27), and has
+/// `ABORT_GRACE` to settle.
+async fn abort(
+    commands: &mut Commands,
+    working: bool,
+    stopping: &mut bool,
+    deadline: &mut Instant,
+) -> Result<()> {
+    *stopping = true;
+    *deadline = Instant::now() + ABORT_GRACE;
+    if working {
+        commands.send(&Command::Abort).await?;
+    }
+    Ok(())
+}
+
 fn dollars(micros: u64) -> String {
     format!("${:.2}", micros as f64 / 1e6)
 }
@@ -502,8 +577,4 @@ fn newest(messages: &[Message]) -> Result<MessageId> {
         .last()
         .map(|m| m.id)
         .ok_or_else(|| Error::Internal("empty batch".to_owned()))
-}
-
-fn io(error: std::io::Error) -> Error {
-    Error::Internal(error.to_string())
 }

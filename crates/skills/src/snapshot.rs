@@ -21,20 +21,24 @@ impl Snapshot {
         let mut total = 0usize;
         let mut pending = vec![PathBuf::new()];
         while let Some(relative) = pending.pop() {
-            let mut entries = tokio::fs::read_dir(dir.join(&relative)).await.map_err(io)?;
-            while let Some(entry) = entries.next_entry().await.map_err(io)? {
+            let mut entries = tokio::fs::read_dir(dir.join(&relative))
+                .await
+                .map_err(Error::internal)?;
+            while let Some(entry) = entries.next_entry().await.map_err(Error::internal)? {
                 let name = entry.file_name();
                 if name == ".git" {
                     continue;
                 }
                 let path = relative.join(&name);
-                let kind = entry.file_type().await.map_err(io)?;
+                let kind = entry.file_type().await.map_err(Error::internal)?;
                 if kind.is_symlink() {
                     return Err(invalid(format!("{} is a symlink", path.display())));
                 } else if kind.is_dir() {
                     pending.push(path);
                 } else if kind.is_file() {
-                    let content = tokio::fs::read(entry.path()).await.map_err(io)?;
+                    let content = tokio::fs::read(entry.path())
+                        .await
+                        .map_err(Error::internal)?;
                     total += content.len();
                     files.push((portable(&path)?, content));
                     if files.len() > MAX_SKILL_FILES || total > MAX_SKILL_BYTES {
@@ -61,6 +65,17 @@ impl Snapshot {
         }
         for (path, _) in &files {
             check_path(path)?;
+        }
+        // Sorted, so a repeat or a file inside another file's path comes right after it.
+        for pair in files.windows(2) {
+            let (first, next) = (&pair[0].0, &pair[1].0);
+            if next == first
+                || next
+                    .strip_prefix(first.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+            {
+                return Err(invalid(format!("{next} clashes with {first}")));
+            }
         }
         let manifest = files
             .iter()
@@ -94,7 +109,7 @@ impl Snapshot {
     /// Writes the version under `root/<name>/<version>/`, unless it is there already.
     pub async fn store(&self, root: &Path) -> Result<PathBuf> {
         let dir = root.join(&self.name).join(&self.version);
-        if tokio::fs::try_exists(&dir).await.map_err(io)? {
+        if tokio::fs::try_exists(&dir).await.map_err(Error::internal)? {
             return Ok(dir);
         }
         // Into a sibling first, then renamed: a half-written version is never seen.
@@ -105,11 +120,17 @@ impl Snapshot {
         for (path, content) in &self.files {
             let target = partial.join(path);
             if let Some(parent) = target.parent() {
-                tokio::fs::create_dir_all(parent).await.map_err(io)?;
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(Error::internal)?;
             }
-            tokio::fs::write(&target, content).await.map_err(io)?;
+            tokio::fs::write(&target, content)
+                .await
+                .map_err(Error::internal)?;
         }
-        tokio::fs::rename(&partial, &dir).await.map_err(io)?;
+        tokio::fs::rename(&partial, &dir)
+            .await
+            .map_err(Error::internal)?;
         Ok(dir)
     }
 
@@ -209,8 +230,4 @@ pub fn frontmatter(text: &str) -> Result<(String, String)> {
 
 fn invalid(message: String) -> Error {
     Error::InvalidInput(message)
-}
-
-fn io(error: std::io::Error) -> Error {
-    Error::Internal(error.to_string())
 }

@@ -11,7 +11,7 @@ use client::Client;
 use control_plane_common::broker::NewMessage;
 use control_plane_common::registry::{Adapter, Agent, AgentCard};
 use control_plane_common::schedules::{NewSchedule, ScheduleUpdate};
-use control_plane_common::skills::GitSkill;
+use control_plane_common::skills::{GitSkill, SkillEnable};
 use control_plane_common::status::Status;
 use control_plane_common::tasks::{NewTask, TaskResult, TaskStatus, TaskUpdate};
 use control_plane_common::{
@@ -231,8 +231,11 @@ enum SkillsCommand {
     Update {
         name: String,
     },
+    /// Enables the version you reviewed: if the skill changed since, nothing is enabled.
     Enable {
         name: String,
+        /// The version `skills show` printed.
+        version: String,
     },
     Disable {
         name: String,
@@ -531,10 +534,10 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
             format!("/v1/skills/{}/update", query_value(&name)),
             None,
         ),
-        Command::Skills(SkillsCommand::Enable { name }) => (
+        Command::Skills(SkillsCommand::Enable { name, version }) => (
             Method::POST,
             format!("/v1/skills/{}/enable", query_value(&name)),
-            None,
+            Some(json(SkillEnable { version })),
         ),
         Command::Skills(SkillsCommand::Disable { name }) => (
             Method::POST,

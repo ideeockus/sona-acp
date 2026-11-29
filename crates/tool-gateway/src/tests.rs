@@ -65,10 +65,10 @@ fn coder() -> Caller {
     }
 }
 
-fn call(tool: &str, path: Option<&str>) -> ToolCall {
+fn call(tool: &str, target: Option<&str>) -> ToolCall {
     ToolCall {
         tool: tool.to_owned(),
-        path: path.map(str::to_owned),
+        target: target.map(str::to_owned),
     }
 }
 
@@ -180,7 +180,7 @@ async fn every_check_is_recorded() {
     );
     assert_eq!(events[1].reason.as_deref(), Some("bash is not granted"));
     assert_eq!(
-        (events[0].path.as_deref(), events[1].path.as_deref()),
+        (events[0].target.as_deref(), events[1].target.as_deref()),
         (Some("/work/a"), None)
     );
     let Caller::Agent { run_id, .. } = caller else {

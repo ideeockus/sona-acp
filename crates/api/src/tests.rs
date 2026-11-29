@@ -519,7 +519,10 @@ impl SkillLibrary for Library {
     async fn update_skill(&self, _: &Caller, _: &str) -> Result<Skill> {
         unimplemented!()
     }
-    async fn set_enabled(&self, _: &Caller, _: &str, _: bool) -> Result<Skill> {
+    async fn enable(&self, _: &Caller, _: &str, _: &str) -> Result<Skill> {
+        unimplemented!()
+    }
+    async fn disable(&self, _: &Caller, _: &str) -> Result<Skill> {
         unimplemented!()
     }
     async fn delete_skill(&self, _: &Caller, _: &str) -> Result<()> {

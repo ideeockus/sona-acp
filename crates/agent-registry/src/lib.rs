@@ -7,9 +7,10 @@ use control_plane_common::registry::{
     Adapter, AdapterDirectory, Adapters, Agent, AgentCard, AgentDirectory, AgentRegistry,
     AgentState, AgentVersion, Credentials, Secret, Session,
 };
-use control_plane_common::{Alias, Caller, CorrelationId, Error, Result, RunId, Timestamp};
+use control_plane_common::{
+    Alias, Caller, CorrelationId, Error, Result, RunId, Timestamp, parse_stored,
+};
 use sqlx::{SqliteExecutor, SqlitePool};
-use std::str::FromStr;
 use token::{ADAPTER_PREFIX, OPERATOR_PREFIX, RUN_PREFIX, SESSION_PREFIX, TOKEN_HEX_LEN};
 
 /// How long a browser session lasts, counted from login (D103).
@@ -36,7 +37,7 @@ impl SqliteRegistry {
         .bind(alias.as_str())
         .fetch_optional(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         row.ok_or_else(|| Error::NotFound(format!("agent {alias}")))?
             .into_agent()
     }
@@ -47,7 +48,7 @@ impl SqliteRegistry {
                 .bind(alias.as_str())
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         let card = card.ok_or_else(|| Error::NotFound(format!("adapter {alias}")))?;
         decode_adapter(alias, &card)
     }
@@ -70,7 +71,7 @@ impl SqliteRegistry {
             .bind(token::hash(credential))
             .fetch_optional(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         Ok(found.is_some())
     }
 }
@@ -78,38 +79,38 @@ impl SqliteRegistry {
 #[async_trait]
 impl AgentRegistry for SqliteRegistry {
     async fn create_agent(&self, caller: &Caller, card: AgentCard) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let card = valid(card)?;
         let json = encode_card(&card)?;
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         insert_principal(&mut *tx, &card.alias, "agent", Some(json.clone())).await?;
         sqlx::query("UPDATE principals SET version = 1 WHERE alias = ?")
             .bind(card.alias.as_str())
             .execute(&mut *tx)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         insert_version(&mut *tx, &card.alias, 1, &json, caller.alias()).await?;
-        tx.commit().await.map_err(internal)
+        tx.commit().await.map_err(Error::internal)
     }
 
     async fn get_agent(&self, caller: &Caller, alias: &Alias) -> Result<Agent> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.current(alias).await
     }
 
     async fn list_agents(&self, caller: &Caller) -> Result<Vec<Agent>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let rows: Vec<AgentRow> = sqlx::query_as(
             "SELECT card, version, disabled FROM principals WHERE kind = 'agent' ORDER BY alias",
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter().map(AgentRow::into_agent).collect()
     }
 
     async fn update_agent(&self, caller: &Caller, edit: Agent) -> Result<Agent> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let card = valid(edit.card)?;
         let alias = card.alias.clone();
         let current = self.current(&alias).await?;
@@ -123,7 +124,7 @@ impl AgentRegistry for SqliteRegistry {
 
         let json = encode_card(&card)?;
         let version = edit.version + 1;
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         // The version in the condition catches an edit saved in between.
         let updated = sqlx::query(
             "UPDATE principals SET card = ?, version = ? WHERE alias = ? AND version = ?",
@@ -134,12 +135,16 @@ impl AgentRegistry for SqliteRegistry {
         .bind(edit.version)
         .execute(&mut *tx)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         if updated.rows_affected() == 0 {
-            return Err(stale(&alias, version, edit.version));
+            // Saved in between: which version is latest now is not known here.
+            return Err(Error::Conflict(format!(
+                "{alias} changed meanwhile, the edit was based on version {}",
+                edit.version
+            )));
         }
         insert_version(&mut *tx, &alias, version, &json, caller.alias()).await?;
-        tx.commit().await.map_err(internal)?;
+        tx.commit().await.map_err(Error::internal)?;
         Ok(Agent {
             card,
             version,
@@ -148,7 +153,7 @@ impl AgentRegistry for SqliteRegistry {
     }
 
     async fn agent_versions(&self, caller: &Caller, alias: &Alias) -> Result<Vec<AgentVersion>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.current(alias).await?;
         let rows: Vec<(i64, String, i64, String)> = sqlx::query_as(
             "SELECT version, author, saved_at, card FROM agent_versions
@@ -157,12 +162,12 @@ impl AgentRegistry for SqliteRegistry {
         .bind(alias.as_str())
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.into_iter()
             .map(|(version, author, saved_at, card)| {
                 Ok(AgentVersion {
                     version: to_version(version)?,
-                    author: parse(&author)?,
+                    author: parse_stored(&author)?,
                     saved_at: Timestamp::from_unix_millis(saved_at)?,
                     card: decode_card(&card)?,
                 })
@@ -171,48 +176,48 @@ impl AgentRegistry for SqliteRegistry {
     }
 
     async fn disable_agent(&self, caller: &Caller, alias: &Alias) -> Result<()> {
-        require_operator(caller)?;
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        caller.require_operator()?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         set_disabled(&mut *tx, alias, true).await?;
         // A Run going on cannot call the API any more, before Runtime aborts it.
         revoke_tokens_of(&mut *tx, alias).await?;
-        tx.commit().await.map_err(internal)
+        tx.commit().await.map_err(Error::internal)
     }
 
     async fn enable_agent(&self, caller: &Caller, alias: &Alias) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         set_disabled(&self.pool, alias, false).await
     }
 
     async fn delete_agent(&self, caller: &Caller, alias: &Alias) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.current(alias).await?;
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         revoke_tokens_of(&mut *tx, alias).await?;
         for table in ["agent_versions", "principals"] {
             sqlx::query(&format!("DELETE FROM {table} WHERE alias = ?"))
                 .bind(alias.as_str())
                 .execute(&mut *tx)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         }
         sqlx::query("INSERT INTO retired_aliases (alias, retired_at) VALUES (?, ?)")
             .bind(alias.as_str())
             .bind(Timestamp::now().as_unix_millis())
             .execute(&mut *tx)
             .await
-            .map_err(internal)?;
-        tx.commit().await.map_err(internal)
+            .map_err(Error::internal)?;
+        tx.commit().await.map_err(Error::internal)
     }
 }
 
 #[async_trait]
 impl Adapters for SqliteRegistry {
     async fn create_adapter(&self, caller: &Caller, adapter: Adapter) -> Result<Secret> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.check_recipients(&adapter).await?;
         // One transaction: a failure must not leave the alias taken with no credential.
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         insert_principal(
             &mut *tx,
             &adapter.alias,
@@ -222,25 +227,25 @@ impl Adapters for SqliteRegistry {
         .await?;
         let secret = token::generate(ADAPTER_PREFIX);
         store_credential(&mut *tx, &secret, &adapter.alias, None).await?;
-        tx.commit().await.map_err(internal)?;
+        tx.commit().await.map_err(Error::internal)?;
         Ok(secret)
     }
 
     async fn list_adapters(&self, caller: &Caller) -> Result<Vec<Adapter>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT alias, card FROM principals WHERE kind = 'adapter' ORDER BY alias",
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
         rows.iter()
-            .map(|(alias, card)| decode_adapter(&parse(alias)?, card))
+            .map(|(alias, card)| decode_adapter(&parse_stored(alias)?, card))
             .collect()
     }
 
     async fn update_adapter(&self, caller: &Caller, adapter: Adapter) -> Result<Adapter> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.adapter_of(&adapter.alias).await?;
         self.check_recipients(&adapter).await?;
         sqlx::query("UPDATE principals SET card = ? WHERE alias = ? AND kind = 'adapter'")
@@ -248,38 +253,38 @@ impl Adapters for SqliteRegistry {
             .bind(adapter.alias.as_str())
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         self.adapter_of(&adapter.alias).await
     }
 
     async fn rotate_adapter(&self, caller: &Caller, alias: &Alias) -> Result<Secret> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.adapter_of(alias).await?;
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         revoke_tokens_of(&mut *tx, alias).await?;
         let secret = token::generate(ADAPTER_PREFIX);
         store_credential(&mut *tx, &secret, alias, None).await?;
-        tx.commit().await.map_err(internal)?;
+        tx.commit().await.map_err(Error::internal)?;
         Ok(secret)
     }
 
     async fn delete_adapter(&self, caller: &Caller, alias: &Alias) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         self.adapter_of(alias).await?;
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         revoke_tokens_of(&mut *tx, alias).await?;
         sqlx::query("DELETE FROM principals WHERE alias = ?")
             .bind(alias.as_str())
             .execute(&mut *tx)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         sqlx::query("INSERT INTO retired_aliases (alias, retired_at) VALUES (?, ?)")
             .bind(alias.as_str())
             .bind(Timestamp::now().as_unix_millis())
             .execute(&mut *tx)
             .await
-            .map_err(internal)?;
-        tx.commit().await.map_err(internal)
+            .map_err(Error::internal)?;
+        tx.commit().await.map_err(Error::internal)
     }
 }
 
@@ -305,11 +310,11 @@ impl AgentDirectory for SqliteRegistry {
 impl Credentials for SqliteRegistry {
     async fn create_operator(&self, alias: &Alias) -> Result<Secret> {
         // One transaction: a failure must not leave the alias taken with no credential.
-        let mut tx = self.pool.begin().await.map_err(internal)?;
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         insert_principal(&mut *tx, alias, "operator", None).await?;
         let secret = token::generate(OPERATOR_PREFIX);
         store_credential(&mut *tx, &secret, alias, None).await?;
-        tx.commit().await.map_err(internal)?;
+        tx.commit().await.map_err(Error::internal)?;
         Ok(secret)
     }
 
@@ -332,7 +337,7 @@ impl Credentials for SqliteRegistry {
             .bind(run_id.to_string())
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -340,7 +345,7 @@ impl Credentials for SqliteRegistry {
         sqlx::query("DELETE FROM credentials WHERE run_id IS NOT NULL")
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         Ok(())
     }
 
@@ -353,17 +358,17 @@ impl Credentials for SqliteRegistry {
         .bind(token::hash(credential))
         .fetch_optional(&self.pool)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
 
         let (alias, kind, run_id, correlation_id) = row.ok_or(Error::Unauthenticated)?;
-        let alias = parse(&alias)?;
+        let alias = parse_stored(&alias)?;
         match (kind.as_str(), run_id, correlation_id) {
             ("operator", None, None) => Ok(Caller::Operator { alias }),
             ("adapter", None, None) => Ok(Caller::Adapter { alias }),
             ("agent", Some(run_id), Some(correlation_id)) => Ok(Caller::Agent {
                 alias,
-                run_id: parse(&run_id)?,
-                correlation_id: parse(&correlation_id)?,
+                run_id: parse_stored(&run_id)?,
+                correlation_id: parse_stored(&correlation_id)?,
             }),
             _ => Err(Error::Internal(format!(
                 "inconsistent credential of {alias}"
@@ -397,7 +402,7 @@ impl Credentials for SqliteRegistry {
             .bind(now)
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         let secret = token::generate(SESSION_PREFIX);
         let expires_at = Timestamp::from_unix_millis(now + SESSION_LIFETIME_MS)?;
         sqlx::query("INSERT INTO sessions (hash, alias, expires_at) VALUES (?, ?, ?)")
@@ -406,7 +411,7 @@ impl Credentials for SqliteRegistry {
             .bind(expires_at.as_unix_millis())
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         Ok(Session { secret, expires_at })
     }
 
@@ -417,10 +422,10 @@ impl Credentials for SqliteRegistry {
                 .bind(Timestamp::now().as_unix_millis())
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         let alias = alias.ok_or(Error::Unauthenticated)?;
         Ok(Caller::Operator {
-            alias: parse(&alias)?,
+            alias: parse_stored(&alias)?,
         })
     }
 
@@ -429,7 +434,7 @@ impl Credentials for SqliteRegistry {
             .bind(token::hash(session))
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         Ok(())
     }
 }
@@ -456,7 +461,7 @@ async fn insert_principal(
         {
             Error::InvalidInput(format!("alias {alias} is taken"))
         } else {
-            internal(e)
+            Error::internal(e)
         }
     })?;
     if inserted.rows_affected() == 0 {
@@ -474,7 +479,7 @@ async fn set_disabled(db: impl SqliteExecutor<'_>, alias: &Alias, disabled: bool
             .bind(alias.as_str())
             .execute(db)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
     if updated.rows_affected() == 0 {
         return Err(Error::NotFound(format!("agent {alias}")));
     }
@@ -511,7 +516,7 @@ async fn revoke_tokens_of(db: impl SqliteExecutor<'_>, alias: &Alias) -> Result<
         .bind(alias.as_str())
         .execute(db)
         .await
-        .map_err(internal)?;
+        .map_err(Error::internal)?;
     Ok(())
 }
 
@@ -533,7 +538,7 @@ async fn insert_version(
     .bind(Timestamp::now().as_unix_millis())
     .execute(db)
     .await
-    .map_err(internal)?;
+    .map_err(Error::internal)?;
     Ok(())
 }
 
@@ -558,22 +563,8 @@ async fn store_credential(
     .bind(run.map(|(_, id)| id.to_string()))
     .execute(db)
     .await
-    .map_err(internal)?;
+    .map_err(Error::internal)?;
     Ok(())
-}
-
-fn require_operator(caller: &Caller) -> Result<()> {
-    match caller {
-        Caller::Operator { .. } => Ok(()),
-        other => Err(Error::Forbidden(format!(
-            "{} is not the operator",
-            other.alias()
-        ))),
-    }
-}
-
-fn internal(error: sqlx::Error) -> Error {
-    Error::Internal(error.to_string())
 }
 
 fn encode_card(card: &AgentCard) -> Result<String> {
@@ -617,15 +608,6 @@ fn valid(card: AgentCard) -> Result<AgentCard> {
         return Err(Error::InvalidInput("hue must be 0–359".to_owned()));
     }
     Ok(card.with_hue())
-}
-
-fn parse<T: FromStr>(value: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|e: T::Err| Error::Internal(e.to_string()))
 }
 
 #[cfg(test)]

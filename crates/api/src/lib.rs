@@ -28,7 +28,9 @@ use control_plane_common::registry::{
 };
 use control_plane_common::runtime::{ModelInfo, RunControl, RunFilter, RunRecord, TranscriptEntry};
 use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Schedules};
-use control_plane_common::skills::{GitSkill, ProposedFile, Skill, SkillDetail, SkillLibrary};
+use control_plane_common::skills::{
+    GitSkill, ProposedFile, Skill, SkillDetail, SkillEnable, SkillLibrary,
+};
 use control_plane_common::status::{AgentStatus, Status};
 use control_plane_common::tasks::{NewTask, Task, TaskManager, TaskStatus, TaskUpdate, TaskView};
 use control_plane_common::web::{FetchRequest, Page, SearchResult, Web};
@@ -757,8 +759,11 @@ async fn enable_skill(
     State(s): Shared,
     Authenticated(caller): Authenticated,
     Path(name): Path<String>,
+    Json(reviewed): Json<SkillEnable>,
 ) -> Reply<Skill> {
-    Ok(Json(s.skills.set_enabled(&caller, &name, true).await?))
+    Ok(Json(
+        s.skills.enable(&caller, &name, &reviewed.version).await?,
+    ))
 }
 
 async fn disable_skill(
@@ -766,7 +771,7 @@ async fn disable_skill(
     Authenticated(caller): Authenticated,
     Path(name): Path<String>,
 ) -> Reply<Skill> {
-    Ok(Json(s.skills.set_enabled(&caller, &name, false).await?))
+    Ok(Json(s.skills.disable(&caller, &name).await?))
 }
 
 async fn update_skill(

@@ -56,6 +56,10 @@ pub struct Web {
     pub searxng: String,
     /// Lightpanda's image, pinned by digest; JavaScript rendering is off without it.
     pub render_image: Option<String>,
+    /// The port of the proxy the browser goes through, on the API's address. A free
+    /// one when not given; set it where a firewall lets containers reach only named
+    /// ports.
+    pub render_proxy_port: Option<u16>,
 }
 
 /// Brave's key comes from `SONA_BRAVE_API_KEY`.
@@ -75,7 +79,7 @@ fn default_searxng() -> String {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Container {
-    pub memory_mb: u32,
+    pub memory_mib: u32,
     pub cpus: f64,
     pub pids: u32,
 }
@@ -84,7 +88,7 @@ impl Default for Container {
     fn default() -> Self {
         let resources = control_plane_agent_runtime::launcher::Resources::default();
         Self {
-            memory_mb: resources.memory_mib,
+            memory_mib: resources.memory_mib,
             cpus: resources.cpus,
             pids: resources.pids,
         }
@@ -94,7 +98,7 @@ impl Default for Container {
 impl Container {
     pub fn to_resources(&self) -> control_plane_agent_runtime::launcher::Resources {
         control_plane_agent_runtime::launcher::Resources {
-            memory_mib: self.memory_mb,
+            memory_mib: self.memory_mib,
             cpus: self.cpus,
             pids: self.pids,
         }
@@ -102,8 +106,8 @@ impl Container {
 
     /// Pi on Node needs some room; a zero would make every Run fail at start.
     fn check(&self) -> Result<(), String> {
-        if self.memory_mb < 256 {
-            return Err("container.memory_mb must be at least 256".to_owned());
+        if self.memory_mib < 256 {
+            return Err("container.memory_mib must be at least 256".to_owned());
         }
         if !(self.cpus.is_finite() && self.cpus > 0.0) {
             return Err("container.cpus must be a positive number".to_owned());
@@ -141,6 +145,8 @@ pub struct Limits {
     /// Runs one agent may start within `wake_window_minutes`.
     pub wakes_per_agent: u32,
     pub wake_window_minutes: u32,
+    /// Minutes one Run may work before it is aborted.
+    pub run_minutes: u32,
 }
 
 impl Default for Limits {
@@ -151,6 +157,7 @@ impl Default for Limits {
             cost_per_chain_usd: limits.cost_per_chain_micros as f64 / 1e6,
             wakes_per_agent: limits.wakes_per_window,
             wake_window_minutes: (limits.wake_window.as_secs() / 60) as u32,
+            run_minutes: (limits.run_time.as_secs() / 60) as u32,
         }
     }
 }
@@ -162,12 +169,20 @@ impl Limits {
             cost_per_chain_micros: (self.cost_per_chain_usd * 1e6).round() as u64,
             wakes_per_window: self.wakes_per_agent,
             wake_window: Duration::from_secs(u64::from(self.wake_window_minutes) * 60),
+            run_time: Duration::from_secs(u64::from(self.run_minutes) * 60),
         }
     }
 
     /// A zero limit would stop every chain at once.
     fn check(&self) -> Result<(), String> {
-        if self.runs_per_chain == 0 || self.wakes_per_agent == 0 || self.wake_window_minutes == 0 {
+        if [
+            self.runs_per_chain,
+            self.wakes_per_agent,
+            self.wake_window_minutes,
+            self.run_minutes,
+        ]
+        .contains(&0)
+        {
             return Err("limits must be above zero".to_owned());
         }
         if !(self.cost_per_chain_usd.is_finite() && self.cost_per_chain_usd > 0.0) {
@@ -251,6 +266,7 @@ mod tests {
         assert_eq!(limits.cost_per_chain_micros, 5_000_000);
         assert_eq!(limits.wakes_per_window, 20);
         assert_eq!(limits.wake_window, Duration::from_secs(600));
+        assert_eq!(limits.run_time, Duration::from_secs(7200));
     }
 
     #[test]
@@ -282,7 +298,7 @@ mod tests {
         );
         let config = Config::parse(&format!("{MINIMAL}\n[container]\ncpus = 2")).unwrap();
         assert_eq!(config.container.to_resources().cpus, 2.0);
-        for invalid in ["memory_mb = 64", "cpus = 0", "pids = 4"] {
+        for invalid in ["memory_mib = 64", "cpus = 0", "pids = 4"] {
             assert!(
                 Config::parse(&format!("{MINIMAL}\n[container]\n{invalid}")).is_err(),
                 "{invalid}"

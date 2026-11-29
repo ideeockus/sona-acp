@@ -1,10 +1,13 @@
 use super::*;
 use control_plane_common::{CorrelationId, RunId};
-use control_plane_test_support::{LEAKED, OneActiveToken, memory_pool};
+use control_plane_test_support::{LEAKED, OneActiveToken, Recorded, memory_pool};
 
 async fn memory() -> SqliteMemory {
-    let pool = memory_pool().await;
-    SqliteMemory::new(pool, Arc::new(OneActiveToken))
+    memory_with(Arc::new(Recorded::default())).await
+}
+
+async fn memory_with(journal: Arc<Recorded>) -> SqliteMemory {
+    SqliteMemory::new(memory_pool().await, Arc::new(OneActiveToken), journal)
         .await
         .unwrap()
 }
@@ -127,16 +130,28 @@ async fn memory_is_the_agents_own_and_the_operator_sees_all() {
 }
 
 #[tokio::test]
+async fn a_run_token_is_refused_and_journaled() {
+    let journal = Arc::new(Recorded::default());
+    let m = memory_with(journal.clone()).await;
+    assert!(matches!(
+        m.add(&agent("coder"), &format!("token {LEAKED}")).await,
+        Err(Error::Forbidden(_))
+    ));
+    let events = journal.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (events[0].component, events[0].decision),
+        (Component::Memory, Some(Decision::Deny))
+    );
+}
+
+#[tokio::test]
 async fn limits_make_the_agent_choose_what_to_forget() {
     let m = memory().await;
     let coder = agent("coder");
     assert!(matches!(
         m.add(&coder, &"x".repeat(MAX_RECORD_BYTES + 1)).await,
         Err(Error::InvalidInput(_))
-    ));
-    assert!(matches!(
-        m.add(&coder, &format!("token {LEAKED}")).await,
-        Err(Error::Forbidden(_))
     ));
     // Total size: 32 records of 2 KiB fill 64 KiB.
     for i in 0..MAX_TOTAL_BYTES / MAX_RECORD_BYTES {

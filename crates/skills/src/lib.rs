@@ -8,11 +8,10 @@ use async_trait::async_trait;
 use control_plane_common::skills::{
     GitSkill, ProposedFile, Skill, SkillDetail, SkillLibrary, SkillMounts, SkillSource,
 };
-use control_plane_common::{Alias, Caller, Error, Result, Timestamp};
+use control_plane_common::{Alias, Caller, Error, Result, Timestamp, parse_stored};
 use snapshot::Snapshot;
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 const COLUMNS: &str = "name, description, source, version, enabled, added_by, added_at, updated_at";
 
@@ -28,7 +27,9 @@ impl SqliteSkills {
             .run(&pool)
             .await
             .map_err(|e| Error::Internal(e.to_string()))?;
-        tokio::fs::create_dir_all(&root).await.map_err(io)?;
+        tokio::fs::create_dir_all(&root)
+            .await
+            .map_err(Error::internal)?;
         Ok(Self { pool, root })
     }
 
@@ -38,7 +39,7 @@ impl SqliteSkills {
                 .bind(name)
                 .fetch_optional(&self.pool)
                 .await
-                .map_err(internal)?;
+                .map_err(Error::internal)?;
         row.map(Row::into_skill).transpose()
     }
 
@@ -106,7 +107,7 @@ impl SqliteSkills {
             .bind(now)
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         } else {
             sqlx::query(
                 "UPDATE skills SET description = ?, source = ?, version = ?, enabled = 0, updated_at = ?
@@ -119,7 +120,7 @@ impl SqliteSkills {
             .bind(&snapshot.name)
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         }
         self.get(&snapshot.name).await
     }
@@ -128,16 +129,16 @@ impl SqliteSkills {
 #[async_trait]
 impl SkillLibrary for SqliteSkills {
     async fn list_skills(&self, caller: &Caller) -> Result<Vec<Skill>> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM skills ORDER BY name"))
             .fetch_all(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_skill).collect()
     }
 
     async fn get_skill(&self, caller: &Caller, name: &str) -> Result<SkillDetail> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let skill = self.get(name).await?;
         let snapshot = Snapshot::read(&self.root.join(&skill.name).join(&skill.version)).await?;
         let instructions = snapshot
@@ -154,7 +155,7 @@ impl SkillLibrary for SqliteSkills {
     }
 
     async fn add_from_git(&self, caller: &Caller, source: GitSkill) -> Result<Skill> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let (snapshot, commit) = self.fetch(&source).await?;
         if self.find(&snapshot.name).await?.is_some() {
             return Err(Error::Conflict(format!(
@@ -172,7 +173,7 @@ impl SkillLibrary for SqliteSkills {
     }
 
     async fn update_skill(&self, caller: &Caller, name: &str) -> Result<Skill> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let skill = self.get(name).await?;
         let SkillSource::Git {
             url, git_ref, path, ..
@@ -206,14 +207,32 @@ impl SkillLibrary for SqliteSkills {
         self.save(&snapshot, &origin, caller.alias(), false).await
     }
 
-    async fn set_enabled(&self, caller: &Caller, name: &str, enabled: bool) -> Result<Skill> {
-        require_operator(caller)?;
-        let updated = sqlx::query("UPDATE skills SET enabled = ? WHERE name = ?")
-            .bind(enabled)
+    async fn enable(&self, caller: &Caller, name: &str, version: &str) -> Result<Skill> {
+        caller.require_operator()?;
+        let updated = sqlx::query("UPDATE skills SET enabled = 1 WHERE name = ? AND version = ?")
+            .bind(name)
+            .bind(version)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::internal)?;
+        if updated.rows_affected() == 0 {
+            // Missing, or its content changed after the operator looked.
+            let now = self.get(name).await?;
+            return Err(Error::Conflict(format!(
+                "skill {name} is at version {} now, not {version}: review it again",
+                now.version
+            )));
+        }
+        self.get(name).await
+    }
+
+    async fn disable(&self, caller: &Caller, name: &str) -> Result<Skill> {
+        caller.require_operator()?;
+        let updated = sqlx::query("UPDATE skills SET enabled = 0 WHERE name = ?")
             .bind(name)
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(Error::NotFound(format!("skill {name}")));
         }
@@ -221,12 +240,12 @@ impl SkillLibrary for SqliteSkills {
     }
 
     async fn delete_skill(&self, caller: &Caller, name: &str) -> Result<()> {
-        require_operator(caller)?;
+        caller.require_operator()?;
         let deleted = sqlx::query("DELETE FROM skills WHERE name = ?")
             .bind(name)
             .execute(&self.pool)
             .await
-            .map_err(internal)?;
+            .map_err(Error::internal)?;
         if deleted.rows_affected() == 0 {
             return Err(Error::NotFound(format!("skill {name}")));
         }
@@ -281,16 +300,6 @@ impl SkillMounts for SqliteSkills {
     }
 }
 
-fn require_operator(caller: &Caller) -> Result<()> {
-    match caller {
-        Caller::Operator { .. } => Ok(()),
-        other => Err(Error::Forbidden(format!(
-            "{} is not the operator",
-            other.alias()
-        ))),
-    }
-}
-
 #[derive(sqlx::FromRow)]
 struct Row {
     name: String,
@@ -312,28 +321,11 @@ impl Row {
                 .map_err(|e| Error::Internal(e.to_string()))?,
             version: self.version,
             enabled: self.enabled,
-            added_by: parse(&self.added_by)?,
+            added_by: parse_stored(&self.added_by)?,
             added_at: Timestamp::from_unix_millis(self.added_at)?,
             updated_at: Timestamp::from_unix_millis(self.updated_at)?,
         })
     }
-}
-
-fn internal(error: sqlx::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
-fn io(error: std::io::Error) -> Error {
-    Error::Internal(error.to_string())
-}
-
-fn parse<T: FromStr>(value: &str) -> Result<T>
-where
-    T::Err: std::fmt::Display,
-{
-    value
-        .parse()
-        .map_err(|e: T::Err| Error::Internal(e.to_string()))
 }
 
 #[cfg(test)]

@@ -74,6 +74,12 @@ pub struct GitSkill {
     pub path: Option<String>,
 }
 
+/// The version the operator reviewed and enables.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillEnable {
+    pub version: String,
+}
+
 /// One file of a proposed skill. Text only: a skill is instructions and scripts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposedFile {
@@ -95,7 +101,11 @@ pub trait SkillLibrary: Send + Sync {
     /// Fetches the skill's source again. New content disables it until reviewed.
     async fn update_skill(&self, caller: &Caller, name: &str) -> Result<Skill>;
 
-    async fn set_enabled(&self, caller: &Caller, name: &str, enabled: bool) -> Result<Skill>;
+    /// Enables the skill at `version`, the one the operator reviewed: if its content
+    /// changed since, this is a `Conflict` and the new content needs review first.
+    async fn enable(&self, caller: &Caller, name: &str, version: &str) -> Result<Skill>;
+
+    async fn disable(&self, caller: &Caller, name: &str) -> Result<Skill>;
 
     async fn delete_skill(&self, caller: &Caller, name: &str) -> Result<()>;
 
