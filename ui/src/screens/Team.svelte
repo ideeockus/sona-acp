@@ -1,7 +1,7 @@
 <!-- Who may write to whom (D50, D124, D126). Outside the team, in the left lane: the
      operator, @scheduler and adapters; agents in the rest, arranged by dragging. A link
-     is drawn from a node's ring to another node, or switched in the panel or the table.
-     Changes gather in the bar below and are saved together as one change of links. -->
+     is drawn from a node's ring to another node, or switched in the panel. Changes
+     gather above the graph and are saved together as one change of links. -->
 <script lang="ts">
   import { api, ApiError } from "../lib/api";
   import { poll } from "../lib/poll.svelte";
@@ -30,7 +30,6 @@
   let added = $state(new Set<string>());
   let removed = $state(new Set<string>());
   let selected = $state<Selected | null>(null);
-  let view = $state<"graph" | "table">("graph");
   let drag = $state<Drag | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -285,14 +284,12 @@
   const onKey = (e: KeyboardEvent, act: () => void) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), act());
   const labelLeft = (n: Node) => n.kind === "agent" && n.x > W - 200;
 
-  // ---------- panel and table ----------
+  // ---------- panel ----------
 
   const name = (id: string) => byId.get(id)?.label ?? id;
   const hue = (id: string) => byId.get(id)?.hue ?? 28;
   const kindName: Record<Kind, string> = { user: "operator", scheduler: "schedules", adapter: "adapter", agent: "agent" };
   const others = (id: string) => nodes.filter((o) => o.id !== id);
-  const tableRows = $derived([...nodes.filter((n) => n.kind !== "agent"), ...nodes.filter((n) => n.kind === "agent")]);
-  const tableCols = $derived([...nodes.filter((n) => n.kind === "agent"), ...nodes.filter((n) => n.kind === "user")]);
 </script>
 
 {#snippet who(id: string)}<span class="agent" style="--hue: {hue(id)}">{name(id)}</span>{/snippet}
@@ -313,10 +310,6 @@
 
 <header class="screen-header">
   <h1>Team</h1>
-  <div class="seg" role="group" aria-label="View">
-    <button aria-pressed={view === "graph"} onclick={() => (view = "graph")}>Graph</button>
-    <button aria-pressed={view === "table"} onclick={() => (view = "table")}>Table</button>
-  </div>
   <span class="legend mono small muted">
     <span><i class="solid"></i>allowed here</span>
     <span><i class="dotted"></i>always: {me} → agents, a schedule → its agent</span>
@@ -326,8 +319,25 @@
 
 <div class="screen-body">
   <section class="panel work">
-    {#if view === "graph"}
-      <div class="canvas">
+    <div class="panel-head toolbar">
+      <span class="list mono small">
+        {#each changes as c (c.k)}
+          {@const [from, to] = ends(c.k)}
+          <span class={c.on ? "add" : "del"}>{c.on ? "+" : "−"} {name(from)} → {name(to)}</span>
+        {:else}
+          <span class="muted">All links saved.</span>
+        {/each}
+      </span>
+      {#if error}<span class="error" role="alert">{error}</span>{/if}
+      {#if Object.keys(places).length}
+        <button class="text-button" onclick={arrange}>Arrange again</button>
+      {/if}
+      <button class="outline" disabled={busy || !changes.length} onclick={discard}>Discard</button>
+      <button class="primary" disabled={busy || !changes.length} onclick={save}>
+        {changes.length ? `Save ${changes.length} ${changes.length === 1 ? "change" : "changes"}` : "Save"}
+      </button>
+    </div>
+    <div class="canvas">
         <svg
           bind:this={svg}
           viewBox="0 0 {W} {height}"
@@ -346,10 +356,6 @@
           <text class="lane-hint" x={LANE + 24} y="46">
             drag to arrange · drag from a ring to link
           </text>
-          {#if Object.keys(places).length}
-            <text class="lane-hint reset" x={W - 20} y="30" text-anchor="end" role="button" tabindex="0"
-              onclick={arrange} onkeydown={(e) => onKey(e, arrange)}>arrange again</text>
-          {/if}
 
           {#each fixed as f (key(f.from, f.to))}
             {@const a = byId.get(f.from)}
@@ -413,46 +419,7 @@
             {#if a}<path class="drag-line" d="M{a.x},{a.y} L{drag.cursor.x},{drag.cursor.y}" />{/if}
           {/if}
         </svg>
-      </div>
-    {:else}
-      <div class="matrix-wrap">
-        <table class="matrix">
-          <thead>
-            <tr>
-              <th class="corner">from ↓ · to →</th>
-              {#each tableCols as c (c.id)}<th>{@render who(c.id)}</th>{/each}
-            </tr>
-          </thead>
-          <tbody>
-            {#each tableRows as r, i (r.id)}
-              <tr class:sep={i > 0 && r.kind === "agent" && tableRows[i - 1]?.kind !== "agent"}>
-                <th>{@render who(r.id)}</th>
-                {#each tableCols as c (c.id)}
-                  {#if r.id === c.id}
-                    <td><span class="cell self" aria-label="itself"></span></td>
-                  {:else}
-                    {@const ok = allowed(r.id, c.id)}
-                    {@const on = ok ? has(r.id, c.id) : always(r.id, c.id)}
-                    <td>
-                      <button
-                        class="cell"
-                        class:new={changes.some((x) => x.k === key(r.id, c.id))}
-                        role="switch"
-                        aria-checked={on}
-                        aria-label="{name(r.id)} to {name(c.id)}"
-                        disabled={!ok || busy}
-                        onclick={() => toggle(r.id, c.id, !on)}>{!ok ? (on ? "always" : "—") : on ? "✓" : ""}</button
-                      >
-                    </td>
-                  {/if}
-                {/each}
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-        <p class="hint">“always” and “—” are fixed by what the sender is. @scheduler writes to whoever has a schedule.</p>
-      </div>
-    {/if}
+    </div>
   </section>
 
   <section class="panel side" aria-live="polite">
@@ -504,43 +471,11 @@
     {/if}
   </section>
 
-  {#if changes.length || error}
-    <section class="panel changes">
-      <span class="list mono small">
-        {#each changes as c (c.k)}
-          {@const [from, to] = ends(c.k)}
-          <span class={c.on ? "add" : "del"}>{c.on ? "+" : "−"} {name(from)} → {name(to)}</span>
-        {/each}
-      </span>
-      {#if error}<span class="error" role="alert">{error}</span>{/if}
-      <button class="outline" disabled={busy || !changes.length} onclick={discard}>Discard</button>
-      <button class="primary" disabled={busy || !changes.length} onclick={save}>Save changes</button>
-    </section>
-  {/if}
 </div>
 
 <style>
-  .seg {
-    display: inline-flex;
-    border: 1px solid var(--line-strong);
-    border-radius: 4px;
-    overflow: hidden;
-    margin-right: auto;
-  }
-  .seg button {
-    border: 0;
-    border-radius: 0;
-    background: none;
-    padding: 4px 12px;
-    font-size: 12px;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .seg button[aria-pressed="true"] {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
   .legend {
+    margin-left: auto;
     display: flex;
     flex-wrap: wrap;
     gap: 16px;
@@ -596,10 +531,6 @@
   .lane-hint {
     font: 10px var(--mono);
     fill: var(--muted);
-  }
-  .reset {
-    cursor: pointer;
-    fill: var(--accent-text);
   }
 
   .edge {
@@ -804,75 +735,11 @@
     }
   }
 
-  .matrix-wrap {
-    overflow: auto;
-    padding: 18px;
-  }
-  .matrix {
-    width: auto;
-    font: 12px var(--mono);
-  }
-  .matrix :is(th, td) {
-    padding: 0;
-    border: 1px solid var(--line);
-    text-align: center;
-  }
-  .matrix thead th {
-    padding: 8px 10px;
-    white-space: nowrap;
-    font-size: 12px;
-  }
-  .matrix tbody th {
-    padding: 6px 12px;
-    text-align: left;
-    white-space: nowrap;
-    font-size: 12px;
-  }
-  .matrix .corner {
-    font-size: 10px;
-    color: var(--muted);
-    text-align: left;
-  }
-  .matrix tr.sep :is(th, td) {
-    border-top: 2px solid var(--line-strong);
-  }
-  .cell {
-    display: block;
-    width: 64px;
-    height: 34px;
-    border: 0;
-    border-radius: 0;
-    background: none;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .cell[aria-checked="true"] {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .cell.new {
-    box-shadow: inset 0 0 0 1.5px var(--accent);
-  }
-  .cell:disabled {
-    cursor: default;
-  }
-  .cell.self {
-    background: repeating-linear-gradient(45deg, transparent 0 4px, var(--line) 4px 5px);
-  }
-  .matrix-wrap .hint {
-    margin-top: 12px;
-  }
-
-  .changes {
-    position: sticky;
-    bottom: 0;
-    display: flex;
-    flex-wrap: wrap;
+  .toolbar {
     align-items: center;
-    gap: 12px;
-    padding: 10px 18px;
+    flex-wrap: wrap;
   }
-  .changes .list {
+  .toolbar .list {
     flex: 1;
     min-width: 0;
     display: flex;
