@@ -690,3 +690,151 @@ async fn principals_survive_the_rebuild_for_adapters() {
         .await
         .unwrap();
 }
+
+fn link(from: &str, to: &str) -> Link {
+    Link {
+        from: alias(from),
+        to: alias(to),
+    }
+}
+
+#[tokio::test]
+async fn links_change_together_and_only_as_asked() {
+    let registry = registry().await;
+    registry.create_operator(&alias("user")).await.unwrap();
+    for name in ["coder", "manager"] {
+        registry
+            .create_agent(&operator(), card(name))
+            .await
+            .unwrap();
+    }
+    let github = Adapter {
+        alias: alias("github"),
+        title: "Issues".to_owned(),
+        allow_message_to: Vec::new(),
+    };
+    registry.create_adapter(&operator(), github).await.unwrap();
+
+    let edit = LinkEdit {
+        allow: vec![
+            link("coder", "user"),
+            link("github", "coder"),
+            link("coder", "manager"),
+        ],
+        revoke: vec![link("manager", "user"), link("manager", "coder")],
+    };
+    registry
+        .edit_links(&operator(), edit.clone())
+        .await
+        .unwrap();
+    let coder = registry
+        .get_agent(&operator(), &alias("coder"))
+        .await
+        .unwrap();
+    // Already there: kept once, and the card still got one version for the new link.
+    assert_eq!(
+        coder.card.allow_message_to,
+        [alias("manager"), alias("user")]
+    );
+    assert_eq!(coder.version, 2);
+    let manager = registry
+        .get_agent(&operator(), &alias("manager"))
+        .await
+        .unwrap();
+    assert_eq!(manager.version, 1, "nothing to take back: no version");
+    let adapters = registry.list_adapters(&operator()).await.unwrap();
+    assert_eq!(adapters[0].allow_message_to, [alias("coder")]);
+
+    // The same edit again changes nothing.
+    registry.edit_links(&operator(), edit).await.unwrap();
+    assert_eq!(
+        registry
+            .get_agent(&operator(), &alias("coder"))
+            .await
+            .unwrap()
+            .version,
+        2
+    );
+
+    // One wrong link and nothing is saved.
+    for (wrong, why) in [
+        (link("github", "user"), "adapter"),
+        (link("coder", "github"), "neither"),
+        (link("coder", "coder"), "itself"),
+        (link("user", "coder"), "every agent"),
+    ] {
+        let edit = LinkEdit {
+            allow: vec![link("manager", "user"), wrong],
+            revoke: Vec::new(),
+        };
+        assert!(
+            matches!(registry.edit_links(&operator(), edit).await, Err(Error::InvalidInput(r)) if r.contains(why)),
+            "{why}"
+        );
+    }
+    let both = LinkEdit {
+        allow: vec![link("coder", "user")],
+        revoke: vec![link("coder", "user")],
+    };
+    assert!(matches!(
+        registry.edit_links(&operator(), both).await,
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        registry
+            .edit_links(
+                &operator(),
+                LinkEdit {
+                    allow: vec![link("ghost", "coder")],
+                    revoke: Vec::new()
+                }
+            )
+            .await,
+        Err(Error::NotFound(_))
+    ));
+    let manager = registry
+        .get_agent(&operator(), &alias("manager"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (manager.version, manager.card.allow_message_to),
+        (1, vec![alias("manager")])
+    );
+
+    let revoke = LinkEdit {
+        allow: Vec::new(),
+        revoke: vec![link("github", "coder"), link("coder", "user")],
+    };
+    registry.edit_links(&operator(), revoke).await.unwrap();
+    assert!(
+        registry.list_adapters(&operator()).await.unwrap()[0]
+            .allow_message_to
+            .is_empty()
+    );
+    let coder = registry
+        .get_agent(&operator(), &alias("coder"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (coder.version, coder.card.allow_message_to),
+        (3, vec![alias("manager")])
+    );
+    assert_eq!(
+        registry
+            .agent_versions(&operator(), &alias("coder"))
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let coder_caller = Caller::Adapter {
+        alias: alias("github"),
+    };
+    assert!(matches!(
+        registry
+            .edit_links(&coder_caller, LinkEdit::default())
+            .await,
+        Err(Error::Forbidden(_))
+    ));
+}

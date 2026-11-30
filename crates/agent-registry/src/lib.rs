@@ -5,7 +5,7 @@ mod token;
 use async_trait::async_trait;
 use control_plane_common::registry::{
     Adapter, AdapterDirectory, Adapters, Agent, AgentCard, AgentDirectory, AgentRegistry,
-    AgentState, AgentVersion, Credentials, Secret, Session,
+    AgentState, AgentVersion, Credentials, Link, LinkEdit, Secret, Session,
 };
 use control_plane_common::{
     Alias, Caller, CorrelationId, Error, Result, RunId, Timestamp, parse_stored,
@@ -147,6 +147,128 @@ impl AgentRegistry for SqliteRegistry {
             version,
             state: current.state,
         })
+    }
+
+    async fn edit_links(&self, caller: &Caller, edit: LinkEdit) -> Result<()> {
+        caller.require_operator()?;
+        if let Some(l) = edit.allow.iter().find(|l| edit.revoke.contains(l)) {
+            return Err(Error::InvalidInput(format!(
+                "{} → {} is both allowed and taken back",
+                l.from, l.to
+            )));
+        }
+        let mut senders: Vec<&Alias> = edit
+            .allow
+            .iter()
+            .chain(&edit.revoke)
+            .map(|l| &l.from)
+            .collect();
+        senders.sort();
+        senders.dedup();
+
+        let mut tx = self.pool.begin().await.map_err(Error::internal)?;
+        for sender in senders {
+            let row: Option<(String, Option<String>, Option<i64>)> =
+                sqlx::query_as("SELECT kind, card, version FROM principals WHERE alias = ?")
+                    .bind(sender.as_str())
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(Error::internal)?;
+            let Some((kind, Some(card), version)) = row else {
+                return Err(match row {
+                    None => Error::NotFound(sender.to_string()),
+                    Some(_) => Error::InvalidInput(format!(
+                        "{sender} writes to every agent: that is not a setting"
+                    )),
+                });
+            };
+            let adapter = kind == "adapter";
+            let mut list = if adapter {
+                decode_adapter(sender, &card)?.allow_message_to
+            } else {
+                decode_card(&card)?.allow_message_to
+            };
+            let before = list.clone();
+            for to in edit
+                .allow
+                .iter()
+                .filter(|l| &l.from == sender)
+                .map(|l| &l.to)
+            {
+                if list.contains(to) {
+                    continue;
+                }
+                let recipient: Option<String> =
+                    sqlx::query_scalar("SELECT kind FROM principals WHERE alias = ?")
+                        .bind(to.as_str())
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(Error::internal)?;
+                match recipient.as_deref() {
+                    _ if to == sender => {
+                        return Err(Error::InvalidInput(format!(
+                            "{sender} cannot write to itself"
+                        )));
+                    }
+                    Some("agent") => {}
+                    Some("operator") if !adapter => {}
+                    _ if adapter => {
+                        return Err(Error::InvalidInput(format!(
+                            "{sender} is an adapter: it writes to agents only, and {to} is not one"
+                        )));
+                    }
+                    _ => {
+                        return Err(Error::InvalidInput(format!(
+                            "{to} is neither an agent nor the operator"
+                        )));
+                    }
+                }
+                list.push(to.clone());
+            }
+            list.retain(|to| {
+                !edit.revoke.contains(&Link {
+                    from: sender.clone(),
+                    to: to.clone(),
+                })
+            });
+            if list == before {
+                continue;
+            }
+
+            // The old card or version in the condition catches a save in between.
+            let (json, version) = if adapter {
+                let mut changed = decode_adapter(sender, &card)?;
+                changed.allow_message_to = list;
+                (encode_adapter(&changed)?, None)
+            } else {
+                let mut changed = decode_card(&card)?;
+                changed.allow_message_to = list;
+                (
+                    encode_card(&changed)?,
+                    Some(to_version(version.unwrap_or_default())?),
+                )
+            };
+            let saved = sqlx::query(
+                "UPDATE principals SET card = ?1, version = ?2 + 1
+                 WHERE alias = ?3 AND card = ?4 AND version IS ?2",
+            )
+            .bind(&json)
+            .bind(version)
+            .bind(sender.as_str())
+            .bind(&card)
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::internal)?;
+            if saved.rows_affected() == 0 {
+                return Err(Error::Conflict(format!(
+                    "{sender} changed meanwhile: nothing was saved, try again"
+                )));
+            }
+            if let Some(version) = version {
+                insert_version(&mut *tx, sender, version + 1, &json, caller.alias()).await?;
+            }
+        }
+        tx.commit().await.map_err(Error::internal)
     }
 
     async fn agent_versions(&self, caller: &Caller, alias: &Alias) -> Result<Vec<AgentVersion>> {

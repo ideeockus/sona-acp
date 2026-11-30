@@ -24,7 +24,8 @@ use control_plane_common::gateway::{ToolCall, ToolGateway, Verdict};
 use control_plane_common::journal::{JournalEntry, JournalFilter, JournalReader};
 use control_plane_common::memory::{AgentMemory, MemoryRecord};
 use control_plane_common::registry::{
-    Adapter, Adapters, Agent, AgentCard, AgentRegistry, AgentVersion, Credentials, ModelRef,
+    Adapter, Adapters, Agent, AgentCard, AgentRegistry, AgentVersion, Credentials, LinkEdit,
+    ModelRef,
 };
 use control_plane_common::runtime::{ModelInfo, RunControl, RunFilter, RunRecord, TranscriptEntry};
 use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Schedules};
@@ -88,6 +89,7 @@ pub fn router(services: Services) -> Router {
         .route("/v1/agents/{alias}/disable", post(disable_agent))
         .route("/v1/agents/{alias}/enable", post(enable_agent))
         .route("/v1/agents/{alias}/versions", get(agent_versions))
+        .route("/v1/links", axum::routing::patch(edit_links))
         .route("/v1/agents/{alias}/sessions/{session}/retry", post(retry))
         .route("/v1/agents/{alias}/sessions/{session}/skip", post(skip))
         .route("/v1/chains/{id}/handoffs", get(handoffs))
@@ -831,6 +833,16 @@ async fn list_models(
 }
 
 /// Registry first, so no new Run starts; then the running one is aborted (D101).
+/// Who may write to whom, as a change of links (D126): the Team screen saves here.
+async fn edit_links(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Body(edit): Body<LinkEdit>,
+) -> Result<StatusCode, ApiError> {
+    s.registry.edit_links(&caller, edit).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn disable_agent(
     State(s): Shared,
     Authenticated(caller): Authenticated,

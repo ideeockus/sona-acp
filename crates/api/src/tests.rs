@@ -111,6 +111,15 @@ impl AgentRegistry for Registry {
             edit.card.alias
         )))
     }
+    async fn edit_links(&self, caller: &Caller, edit: LinkEdit) -> Result<()> {
+        operator_only(caller)?;
+        self.0.push(format!(
+            "links +{} -{}",
+            edit.allow.len(),
+            edit.revoke.len()
+        ));
+        Ok(())
+    }
     async fn agent_versions(&self, caller: &Caller, _: &Alias) -> Result<Vec<AgentVersion>> {
         operator_only(caller)?;
         Ok(Vec::new())
@@ -1433,4 +1442,35 @@ async fn pages_and_searches_go_through_the_web_component() {
     )
     .await;
     assert_eq!(body["detail"], "searched serde");
+}
+
+#[tokio::test]
+async fn links_change_by_one_call_of_the_operator() {
+    let s = setup();
+    let edit = json!({
+        "allow": [{ "from": "coder", "to": "manager" }],
+        "revoke": [{ "from": "github", "to": "coder" }, { "from": "coder", "to": "user" }],
+    });
+    let (status, _) = call(
+        &s.app,
+        Method::PATCH,
+        "/v1/links",
+        Some(OPERATOR),
+        Some(edit.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(*s.log.0.lock().unwrap(), ["links +1 -2"]);
+    let (status, _) = call(&s.app, Method::PATCH, "/v1/links", Some(AGENT), Some(edit)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let bad = json!({ "allow": [{ "from": "Not An Alias", "to": "coder" }] });
+    let (status, _) = call(
+        &s.app,
+        Method::PATCH,
+        "/v1/links",
+        Some(OPERATOR),
+        Some(bad),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

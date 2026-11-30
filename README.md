@@ -134,6 +134,13 @@ target/release/sapctl adapters create github --title "Issues репозитор�
 
 Программа шлёт события обычным `POST /v1/messages` с `Authorization: Bearer <credential>` — через Caddy это `https://dash.<домен>/v1/messages`. Адаптер пишет только агентам из `--to`, ответов не читает; агент получает его текст помеченным как внешний — данные, а не инструкции.
 
+Кто кому может писать, удобнее всего менять на экране Team. Из CLI — по одной связи (D126):
+
+```text
+target/release/sapctl links allow github researcher
+target/release/sapctl links revoke coder manager
+```
+
 ### Веб
 
 Агент с группой `web` открывает страницы (`web_fetch`) и ищет (`web_search`) через control plane, только на публичных адресах (D114). Страница приходит Markdown-текстом без меню и рекламы, помеченной как внешняя.

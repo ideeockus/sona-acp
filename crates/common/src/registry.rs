@@ -173,6 +173,23 @@ pub struct Session {
     pub expires_at: Timestamp,
 }
 
+/// `from` may write to `to` (D50): an entry of the sender's `allow_message_to`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub from: Alias,
+    pub to: Alias,
+}
+
+/// Links to allow and to take back, saved together (D126). Only the change is sent,
+/// so whatever else changed in the cards meanwhile stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkEdit {
+    #[serde(default)]
+    pub allow: Vec<Link>,
+    #[serde(default)]
+    pub revoke: Vec<Link>,
+}
+
 /// What the operator calls. Exposed through the external API.
 #[async_trait]
 pub trait AgentRegistry: Send + Sync {
@@ -189,6 +206,13 @@ pub trait AgentRegistry: Send + Sync {
     /// based on a version that is no longer the latest. Everything but the alias
     /// may change. Operator only.
     async fn update_agent(&self, caller: &Caller, edit: Agent) -> Result<Agent>;
+
+    /// Allows and takes back links of agents and adapters in one transaction (D126):
+    /// all of it is saved or none. Each agent whose list changed gets one new version.
+    /// An agent may be allowed to write to agents and the operator, an adapter to
+    /// agents only; a link already there, or already gone, changes nothing.
+    /// Operator only.
+    async fn edit_links(&self, caller: &Caller, edit: LinkEdit) -> Result<()>;
 
     /// Every version of an agent's card, newest first. Operator only.
     async fn agent_versions(&self, caller: &Caller, alias: &Alias) -> Result<Vec<AgentVersion>>;

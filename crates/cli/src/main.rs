@@ -9,7 +9,7 @@ mod status;
 use clap::{Args, Parser, Subcommand};
 use client::Client;
 use control_plane_common::broker::NewMessage;
-use control_plane_common::registry::{Adapter, Agent, AgentCard};
+use control_plane_common::registry::{Adapter, Agent, AgentCard, Link, LinkEdit};
 use control_plane_common::schedules::{NewSchedule, ScheduleUpdate};
 use control_plane_common::skills::{GitSkill, SkillEnable};
 use control_plane_common::status::Status;
@@ -98,6 +98,9 @@ enum Command {
     /// External senders such as @github, which bring events in (D110).
     #[command(subcommand)]
     Adapters(AdaptersCommand),
+    /// Who may write to whom, one link at a time (D126).
+    #[command(subcommand)]
+    Links(LinksCommand),
     /// The skill library (D109).
     #[command(subcommand)]
     Skills(SkillsCommand),
@@ -176,6 +179,14 @@ enum TasksCommand {
         #[arg(long)]
         note: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum LinksCommand {
+    /// Lets an agent or an adapter write to `to`.
+    Allow { from: Alias, to: Alias },
+    /// Takes that back.
+    Revoke { from: Alias, to: Alias },
 }
 
 #[derive(Subcommand)]
@@ -498,6 +509,19 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
         ),
         Command::Transcript { run } => (Method::GET, format!("/v1/runs/{run}/transcript"), None),
         Command::Models => (Method::GET, "/v1/models".to_owned(), None),
+        Command::Links(command) => {
+            let edit = match command {
+                LinksCommand::Allow { from, to } => LinkEdit {
+                    allow: vec![Link { from, to }],
+                    revoke: Vec::new(),
+                },
+                LinksCommand::Revoke { from, to } => LinkEdit {
+                    allow: Vec::new(),
+                    revoke: vec![Link { from, to }],
+                },
+            };
+            (Method::PATCH, "/v1/links".into(), Some(json(edit)))
+        }
         Command::Adapters(AdaptersCommand::List) => (Method::GET, "/v1/adapters".into(), None),
         Command::Adapters(AdaptersCommand::Create { alias, title, to }) => {
             let adapter = Adapter {
