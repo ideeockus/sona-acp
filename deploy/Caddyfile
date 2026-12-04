@@ -24,7 +24,7 @@ dash.example.com {
 	# npm --prefix ui ci && npm --prefix ui run build, then copy ui/dist here.
 	# The router lives in the page, so any other path gets index.html.
 	handle {
-		root * /opt/control-plane/ui
+		root * /opt/sona/current/ui
 		try_files {path} /index.html
 		file_server
 	}

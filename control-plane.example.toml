@@ -2,15 +2,17 @@
 # No secrets here: [providers] names variables of the control plane's environment.
 
 operator = "user"
-data_dir = "/var/lib/control-plane"
-agent_image = "sona-plane-agent:dev"
-extension = "/opt/control-plane/extension/src"
+data_dir = "/var/lib/sona"
+# install.sh builds the image of each release and tags it `current` (D128).
+agent_image = "sona-plane-agent:current"
+extension = "/opt/sona/current/extension/src"
 # models_json = "/etc/control-plane/models.json"
 # journal_retention_days = 7
 
 # How agents reach the API (D88). The network is created once, by the operator:
 #
-#   docker network create --subnet 172.30.0.0/24 \
+#   docker network create --internal --subnet 172.30.0.0/24 \
+#     -o com.docker.network.bridge.name=sona-agents \
 #     -o com.docker.network.bridge.enable_icc=false sona-agents
 #
 # Linux: the API listens on the network's gateway, which is the host itself.
@@ -61,4 +63,4 @@ anthropic = "ANTHROPIC_API_KEY"
 # search = "searxng"              # or "brave", with SONA_BRAVE_API_KEY
 # searxng = "http://127.0.0.1:8888"
 # render_image = "lightpanda/browser:1.0.4@sha256:a9d899882899802bc3a6b82622a7ca394f8e1b828452869a0965d2e5097e6116"
-# render_proxy_port = 7701        # a free port when not given
+# render_proxy_port = 7701        # a free port when not given; fixed for a firewall rule

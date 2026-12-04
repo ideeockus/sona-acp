@@ -157,19 +157,35 @@ render_image = "lightpanda/browser:1.0.4@sha256:a9d899882899802bc3a6b82622a7ca39
 
 ## На VPS
 
-1. Сеть для агентов, один раз (D88):
+Релиз собирает CI по тегу `v<версия>`: бинари под Linux x86_64, UI, расширение и Dockerfile агента — один архив с SHA-256 в GitHub Releases (D128). Раскладка на хосте: релизы в `/opt/sona/releases`, текущий — `/opt/sona/current`, данные в `/var/lib/sona`, конфиг и ключи в `/etc/sona`.
+
+Один раз, от root:
+
+1. Пользователь и каталоги: `useradd --system --home /var/lib/sona --create-home --groups docker sona`, затем `mkdir -m 750 /etc/sona` с группой `sona`.
+2. Сеть агентов (D88, D128): только до хоста, без интернета и без соседей.
 
    ```text
-   docker network create --subnet 172.30.0.0/24 \
+   docker network create --internal --subnet 172.30.0.0/24 \
+     -o com.docker.network.bridge.name=sona-agents \
      -o com.docker.network.bridge.enable_icc=false sona-agents
    ```
 
-2. Конфиг — как в [control-plane.example.toml](control-plane.example.toml): API слушает шлюз этой сети, `172.30.0.1:7700`, и наружу не смотрит.
-3. `control-plane init`, затем `control-plane serve` под systemd или другим супервизором, ключи провайдера — в его окружении.
-4. UI: `npm --prefix ui ci && npm --prefix ui run build`, содержимое `ui/dist` — в каталог, который раздаёт прокси.
-5. TLS, статика и `/v1` — reverse proxy на поддомене `dash.`, пример — [deploy/Caddyfile](deploy/Caddyfile). Cookie сессии ходит только по HTTPS, поэтому без прокси UI с другой машины не работает.
+3. Firewall: из сети агентов на хост — только API и прокси рендера, остальное закрыто. Пример для ufw:
 
-Firewall хоста пока на операторе (G5): агенту нужен только API, но сейчас у него открыт исходящий интернет (G3).
+   ```text
+   ufw insert 1 allow in on sona-agents to 172.30.0.1 port 7700,7701 proto tcp
+   ufw insert 2 deny in on sona-agents
+   ```
+
+   Reverse proxy в контейнере тоже идёт на `172.30.0.1:7700` — разреши его подсеть на этот порт.
+4. `/etc/sona/control-plane.toml` — как [control-plane.example.toml](control-plane.example.toml), с `agent_image = "sona-plane-agent:current"`, `extension = "/opt/sona/current/extension/src"`, `data_dir = "/var/lib/sona"` и `render_proxy_port = 7701`, если включён рендер. Права `640 root:sona`.
+5. `/etc/sona/env`, права `600 root:root`: ключи из `[providers]`, `SONA_S3_ACCESS_KEY`, `SONA_S3_SECRET_KEY`, `SONA_SEARXNG_SECRET`.
+6. [deploy/control-plane.service](deploy/control-plane.service) — в `/etc/systemd/system/`, `systemctl enable control-plane`.
+7. Первый релиз — [deploy/install.sh](deploy/install.sh) `v<версия>`, затем один раз `sudo -u sona /opt/sona/current/bin/control-plane --config /etc/sona/control-plane.toml init` и `systemctl restart control-plane`.
+
+Обновление и откат — тот же `install.sh` с нужным тегом: он скачивает архив и сверяет хеш, собирает образ агента, поднимает RustFS и SearXNG этого релиза, переключает `current` и перезапускает сервис.
+
+UI — статика из `/opt/sona/current/ui`. TLS, статика и `/v1` — reverse proxy, пример — [deploy/Caddyfile](deploy/Caddyfile). Cookie сессии ходит только по HTTPS, поэтому без прокси UI с другой машины не работает.
 
 ## Тесты
 
