@@ -4,11 +4,11 @@
 //! the control plane's own environment (D127).
 
 use control_plane_common::Alias;
+use control_plane_common::runtime::LimitSettings;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,8 +38,9 @@ pub struct Config {
     /// Days of closed journal files to keep (D74).
     #[serde(default = "default_retention_days")]
     pub journal_retention_days: u32,
+    /// `[limits]`: the safeguards until the operator sets others in the UI (D100, D130).
     #[serde(default)]
-    pub limits: Limits,
+    pub limits: LimitSettings,
     /// File Storage on an S3 store, RustFS (D106). Without it, files are off.
     pub storage: Option<Storage>,
     #[serde(default)]
@@ -137,64 +138,6 @@ fn default_bucket() -> String {
     "sona".to_owned()
 }
 
-/// Safeguards against a runaway chain (D100): `[limits]`, each key optional.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Limits {
-    /// Runs one chain may take since it began or was last resumed.
-    pub runs_per_chain: u32,
-    /// Dollars one chain may spend since it began or was last resumed.
-    pub cost_per_chain_usd: f64,
-    /// Runs one agent may start within `wake_window_minutes`.
-    pub wakes_per_agent: u32,
-    pub wake_window_minutes: u32,
-    /// Minutes one Run may work before it is aborted.
-    pub run_minutes: u32,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        let limits = control_plane_agent_runtime::Limits::default();
-        Self {
-            runs_per_chain: limits.runs_per_chain,
-            cost_per_chain_usd: limits.cost_per_chain_micros as f64 / 1e6,
-            wakes_per_agent: limits.wakes_per_window,
-            wake_window_minutes: (limits.wake_window.as_secs() / 60) as u32,
-            run_minutes: (limits.run_time.as_secs() / 60) as u32,
-        }
-    }
-}
-
-impl Limits {
-    pub fn to_runtime(&self) -> control_plane_agent_runtime::Limits {
-        control_plane_agent_runtime::Limits {
-            runs_per_chain: self.runs_per_chain,
-            cost_per_chain_micros: (self.cost_per_chain_usd * 1e6).round() as u64,
-            wakes_per_window: self.wakes_per_agent,
-            wake_window: Duration::from_secs(u64::from(self.wake_window_minutes) * 60),
-            run_time: Duration::from_secs(u64::from(self.run_minutes) * 60),
-        }
-    }
-
-    /// A zero limit would stop every chain at once.
-    fn check(&self) -> Result<(), String> {
-        if [
-            self.runs_per_chain,
-            self.wakes_per_agent,
-            self.wake_window_minutes,
-            self.run_minutes,
-        ]
-        .contains(&0)
-        {
-            return Err("limits must be above zero".to_owned());
-        }
-        if !(self.cost_per_chain_usd.is_finite() && self.cost_per_chain_usd > 0.0) {
-            return Err("limits.cost_per_chain_usd must be a positive number".to_owned());
-        }
-        Ok(())
-    }
-}
-
 fn default_listen() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 7700))
 }
@@ -230,7 +173,7 @@ impl Config {
             ));
         }
         check_providers(&config.providers)?;
-        config.limits.check()?;
+        config.limits.check().map_err(|e| e.to_string())?;
         config.container.check()?;
         Ok(config)
     }
@@ -291,21 +234,17 @@ mod tests {
         assert_eq!(config.journal_retention_days, 7);
         assert!(config.providers.is_empty());
         assert!(config.models_json.is_none());
-        let limits = config.limits.to_runtime();
-        assert_eq!(limits.runs_per_chain, 30);
-        assert_eq!(limits.cost_per_chain_micros, 5_000_000);
-        assert_eq!(limits.wakes_per_window, 20);
-        assert_eq!(limits.wake_window, Duration::from_secs(600));
-        assert_eq!(limits.run_time, Duration::from_secs(7200));
+        assert_eq!(config.limits, LimitSettings::default());
+        assert_eq!(config.limits.runs_per_chain, 100);
+        assert_eq!(config.limits.wakes_per_agent, 40);
     }
 
     #[test]
     fn takes_limits_in_part() {
         let config =
             Config::parse(&format!("{MINIMAL}\n[limits]\ncost_per_chain_usd = 0.5")).unwrap();
-        let limits = config.limits.to_runtime();
-        assert_eq!(limits.cost_per_chain_micros, 500_000);
-        assert_eq!(limits.runs_per_chain, 30);
+        assert_eq!(config.limits.cost_per_chain_usd, 0.5);
+        assert_eq!(config.limits.runs_per_chain, 100);
         for invalid in [
             "runs_per_chain = 0",
             "cost_per_chain_usd = -1.0",

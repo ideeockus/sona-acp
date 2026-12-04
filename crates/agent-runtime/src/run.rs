@@ -193,7 +193,7 @@ impl Inner {
 
     /// The safeguard this Run would break, if any (D100).
     async fn tripped(&self, run: &Run) -> Result<Option<String>> {
-        let limits = &self.config.limits;
+        let limits = self.limits();
         let since = self.inbox.resumed_at(run.correlation_id).await?;
         let (runs, cost) = self.runs.chain_spent(run.correlation_id, since).await?;
         if runs >= limits.runs_per_chain {
@@ -220,7 +220,7 @@ impl Inner {
     }
 
     fn over_budget(&self, cost: u64) -> Option<String> {
-        let limit = self.config.limits.cost_per_chain_micros;
+        let limit = self.limits().cost_per_chain_micros;
         (cost >= limit).then(|| {
             format!(
                 "the chain reached its limit of {} (spent {})",
@@ -370,7 +370,7 @@ impl Inner {
         // a stop that early is sent once Pi starts (D27).
         let mut working = false;
         let tools = run.card.tools();
-        let run_time = self.config.limits.run_time;
+        let run_time = self.limits().run_time;
         // Past it the Run is aborted; once aborting, past it Pi is killed.
         let mut deadline = Instant::now() + run_time;
         // A Run out of time fails rather than stops: its messages are retried after a

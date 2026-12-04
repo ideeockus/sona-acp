@@ -6,8 +6,8 @@ use control_plane_common::broker::{Handoff, InboxStatus, StoppedChain, Thread};
 use control_plane_common::memory::{AgentMemory, MemoryRecord};
 use control_plane_common::registry::{Adapter, Adapters, Secret, Session};
 use control_plane_common::runtime::{
-    ActiveRun, KeyHeader, ModelInfo, ModelRequest, ModelResponse, Price, RunFilter, RunRecord,
-    TranscriptEntry,
+    ActiveRun, KeyHeader, LimitSettings, ModelInfo, ModelRequest, ModelResponse, Price, RunFilter,
+    RunRecord, TranscriptEntry,
 };
 use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Schedules};
 use control_plane_common::skills::{
@@ -409,6 +409,15 @@ impl RunControl for Runs {
             context_window: 1000,
             price: Price::default(),
         }])
+    }
+    async fn limits(&self, caller: &Caller) -> Result<LimitSettings> {
+        operator_only(caller)?;
+        Ok(LimitSettings::default())
+    }
+    async fn set_limits(&self, caller: &Caller, limits: LimitSettings) -> Result<LimitSettings> {
+        operator_only(caller)?;
+        limits.check()?;
+        Ok(limits)
     }
 }
 
@@ -917,6 +926,45 @@ async fn sessions_are_read_by_key() {
     )
     .await;
     assert_eq!((status, messages), (StatusCode::OK, json!([])));
+}
+
+#[tokio::test]
+async fn limits_are_read_and_set_by_the_operator() {
+    let s = setup();
+    let (status, limits) = call(&s.app, Method::GET, "/v1/limits", Some(OPERATOR), None).await;
+    assert_eq!(
+        (status, limits["runs_per_chain"].clone()),
+        (StatusCode::OK, json!(100))
+    );
+    let set = json!({ "runs_per_chain": 200, "cost_per_chain_usd": 2.5 });
+    let (status, limits) = call(
+        &s.app,
+        Method::PATCH,
+        "/v1/limits",
+        Some(OPERATOR),
+        Some(set),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (
+            limits["runs_per_chain"].clone(),
+            limits["wakes_per_agent"].clone()
+        ),
+        (json!(200), json!(40))
+    );
+    let zero = json!({ "runs_per_chain": 0 });
+    let (status, _) = call(
+        &s.app,
+        Method::PATCH,
+        "/v1/limits",
+        Some(OPERATOR),
+        Some(zero),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(&s.app, Method::GET, "/v1/limits", Some(AGENT), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

@@ -10,7 +10,7 @@ use control_plane_common::broker::{InboxDelivery, Notifications};
 use control_plane_common::journal::{Component, Event, JournalWriter, Outcome};
 use control_plane_common::registry::{AgentDirectory, Credentials, ModelRef, Secret};
 use control_plane_common::runtime::{
-    ActiveRun, ModelInfo, RunControl, RunFilter, RunRecord, TranscriptEntry,
+    ActiveRun, LimitSettings, ModelInfo, RunControl, RunFilter, RunRecord, TranscriptEntry,
 };
 use control_plane_common::skills::SkillMounts;
 use control_plane_common::{
@@ -39,6 +39,7 @@ pub struct RuntimeConfig {
     /// The pause before each retry of a failed session. One failure more, and the
     /// session is stuck until the operator retries or skips it (D77).
     pub retry_delays: Vec<Duration>,
+    /// The safeguards until the operator sets others through the API (D130).
     pub limits: Limits,
 }
 
@@ -69,12 +70,31 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
+        LimitSettings::default().into()
+    }
+}
+
+impl From<LimitSettings> for Limits {
+    fn from(set: LimitSettings) -> Self {
         Self {
-            runs_per_chain: 30,
-            cost_per_chain_micros: 5_000_000,
-            wakes_per_window: 20,
-            wake_window: Duration::from_secs(10 * 60),
-            run_time: Duration::from_secs(2 * 60 * 60),
+            runs_per_chain: set.runs_per_chain,
+            cost_per_chain_micros: (set.cost_per_chain_usd * 1e6).round() as u64,
+            wakes_per_window: set.wakes_per_agent,
+            wake_window: Duration::from_secs(u64::from(set.wake_window_minutes) * 60),
+            run_time: Duration::from_secs(u64::from(set.run_minutes) * 60),
+        }
+    }
+}
+
+impl From<Limits> for LimitSettings {
+    fn from(limits: Limits) -> Self {
+        let minutes = |d: Duration| u32::try_from(d.as_secs() / 60).unwrap_or(u32::MAX);
+        Self {
+            runs_per_chain: limits.runs_per_chain,
+            cost_per_chain_usd: limits.cost_per_chain_micros as f64 / 1e6,
+            wakes_per_agent: limits.wakes_per_window,
+            wake_window_minutes: minutes(limits.wake_window),
+            run_minutes: minutes(limits.run_time),
         }
     }
 }
@@ -101,6 +121,8 @@ pub(crate) struct Inner {
     pub(crate) launcher: Arc<dyn Launcher>,
     pub(crate) skills: Arc<dyn SkillMounts>,
     pub(crate) runs: RunStore,
+    /// The safeguards in force: the operator's, or the config's (D130).
+    limits: Mutex<Limits>,
     /// Agents being served, each with the signal that new mail arrived.
     serving: Mutex<HashMap<Alias, Arc<Notify>>>,
     /// Runs in progress by agent.
@@ -142,10 +164,15 @@ impl Runtime {
             }
         }
         let runs = RunStore::new(pool).await?;
+        let limits = match runs.limits().await? {
+            Some(set) => set.into(),
+            None => config.limits,
+        };
         Ok(Self {
             inner: Arc::new(Inner {
                 config,
                 runs,
+                limits: Mutex::new(limits),
                 directory,
                 credentials,
                 inbox,
@@ -177,6 +204,11 @@ impl Runtime {
 }
 
 impl Inner {
+    /// The safeguards a Run is checked against now.
+    pub(crate) fn limits(&self) -> Limits {
+        *self.limits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Wakes every agent with unread mail.
     async fn reconcile(self: &Arc<Self>) -> Result<()> {
         for agent in self.inbox.agents_with_unread().await? {
@@ -320,6 +352,36 @@ impl RunControl for Runtime {
             active.stop.signal(reason);
         }
         Ok(())
+    }
+
+    async fn limits(&self, caller: &Caller) -> Result<LimitSettings> {
+        caller.require_operator()?;
+        Ok(self.inner.limits().into())
+    }
+
+    async fn set_limits(&self, caller: &Caller, limits: LimitSettings) -> Result<LimitSettings> {
+        caller.require_operator()?;
+        limits.check()?;
+        self.inner.runs.set_limits(&limits).await?;
+        *self
+            .inner
+            .limits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = limits.into();
+        let event = Event {
+            result: Some(Outcome::Ok),
+            reason: Some(format!(
+                "{} Runs and ${} per chain, {} wakes per agent in {} minutes, {} minutes per Run",
+                limits.runs_per_chain,
+                limits.cost_per_chain_usd,
+                limits.wakes_per_agent,
+                limits.wake_window_minutes,
+                limits.run_minutes
+            )),
+            ..Event::new(caller, Component::Runtime, "limits_changed")
+        };
+        self.inner.journal.record(event).await?;
+        Ok(limits)
     }
 
     async fn runs(&self, caller: &Caller, filter: RunFilter) -> Result<Vec<RunRecord>> {

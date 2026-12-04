@@ -1,6 +1,6 @@
 //! The contract of Agent Runtime towards the operator.
 
-use crate::{Alias, Caller, CorrelationId, Result, RunId, SessionKey, Timestamp};
+use crate::{Alias, Caller, CorrelationId, Error, Result, RunId, SessionKey, Timestamp};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -146,6 +146,13 @@ pub trait RunControl: Send + Sync {
     /// The models Pi has a key for, from its catalog and `models.json` (D104). Read
     /// from Pi once and kept: keys and providers change only with a restart. Operator only.
     async fn models(&self, caller: &Caller) -> Result<Vec<ModelInfo>>;
+
+    /// The safeguards in force (D100, D130). Operator only.
+    async fn limits(&self, caller: &Caller) -> Result<LimitSettings>;
+
+    /// Sets the safeguards; they hold from the next Run on and outlive a restart
+    /// (D130). Operator only.
+    async fn set_limits(&self, caller: &Caller, limits: LimitSettings) -> Result<LimitSettings>;
 }
 
 /// The header that names the model in a request to the key proxy. Each Run's
@@ -203,4 +210,82 @@ pub type ByteStream =
 pub trait ModelProxy: Send + Sync {
     /// The agent of an active Run only. A refusal goes to Journal.
     async fn forward(&self, caller: &Caller, request: ModelRequest) -> Result<ModelResponse>;
+}
+
+/// Safeguards against a runaway chain (D100), in the units the operator sets them:
+/// `[limits]` in the config, then the API (D130). Each key is optional.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LimitSettings {
+    /// Runs one chain may take since it began or was last resumed.
+    pub runs_per_chain: u32,
+    /// Dollars one chain may spend since it began or was last resumed.
+    pub cost_per_chain_usd: f64,
+    /// Runs one agent may start within `wake_window_minutes`.
+    pub wakes_per_agent: u32,
+    pub wake_window_minutes: u32,
+    /// Minutes one Run may work before it is aborted.
+    pub run_minutes: u32,
+}
+
+impl Default for LimitSettings {
+    fn default() -> Self {
+        Self {
+            runs_per_chain: 100,
+            cost_per_chain_usd: 5.0,
+            wakes_per_agent: 40,
+            wake_window_minutes: 10,
+            run_minutes: 120,
+        }
+    }
+}
+
+impl LimitSettings {
+    /// A zero limit would stop every chain at once.
+    pub fn check(&self) -> Result<()> {
+        if [
+            self.runs_per_chain,
+            self.wakes_per_agent,
+            self.wake_window_minutes,
+            self.run_minutes,
+        ]
+        .contains(&0)
+        {
+            return Err(Error::InvalidInput("limits must be above zero".to_owned()));
+        }
+        if !(self.cost_per_chain_usd.is_finite() && self.cost_per_chain_usd > 0.0) {
+            return Err(Error::InvalidInput(
+                "cost_per_chain_usd must be a positive number".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A change of some safeguards; what it leaves out stays as it is (D130).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_per_chain: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_per_chain_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wakes_per_agent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_window_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_minutes: Option<u32>,
+}
+
+impl LimitsEdit {
+    pub fn apply(self, to: LimitSettings) -> LimitSettings {
+        LimitSettings {
+            runs_per_chain: self.runs_per_chain.unwrap_or(to.runs_per_chain),
+            cost_per_chain_usd: self.cost_per_chain_usd.unwrap_or(to.cost_per_chain_usd),
+            wakes_per_agent: self.wakes_per_agent.unwrap_or(to.wakes_per_agent),
+            wake_window_minutes: self.wake_window_minutes.unwrap_or(to.wake_window_minutes),
+            run_minutes: self.run_minutes.unwrap_or(to.run_minutes),
+        }
+    }
 }

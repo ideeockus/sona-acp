@@ -8,7 +8,7 @@ use control_plane_common::journal::{Event, JournalWriter, Outcome};
 use control_plane_common::registry::{
     Access, Agent, AgentCard, AgentDirectory, AgentState, Credentials, ModelRef, Secret, Session,
 };
-use control_plane_common::runtime::{RunControl, RunFilter, RunOutcome, Usage};
+use control_plane_common::runtime::{LimitSettings, RunControl, RunFilter, RunOutcome, Usage};
 use control_plane_common::skills::SkillMounts;
 use control_plane_common::{
     Alias, Caller, CorrelationId, Error, MessageId, Result, RunId, SessionKey, TaskId, Timestamp,
@@ -480,6 +480,14 @@ struct Setup {
 fn operator() -> Caller {
     Caller::Operator {
         alias: alias_of("user"),
+    }
+}
+
+fn agent_caller() -> Caller {
+    Caller::Agent {
+        alias: alias_of("coder"),
+        run_id: RunId::new(),
+        correlation_id: CorrelationId::new(),
     }
 }
 
@@ -1132,6 +1140,47 @@ async fn a_chain_over_its_runs_is_halted_and_resume_counts_afresh() {
     eventually("message read", || s.inbox.is_read(&third)).await;
     deliver(&s, &message("coder", None, chain)).await;
     assert_eq!(s.pi.specs.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn limits_set_by_the_operator_hold_at_once_and_after_a_restart() {
+    let pool = memory_pool().await;
+    let s = setup_on(pool.clone(), settles(2)).await;
+    s.runtime.start().await.unwrap();
+    assert_eq!(
+        s.runtime.limits(&operator()).await.unwrap(),
+        LimitSettings::default()
+    );
+    let set = LimitSettings {
+        runs_per_chain: 1,
+        ..LimitSettings::default()
+    };
+    s.runtime.set_limits(&operator(), set).await.unwrap();
+    assert!(
+        s.journal
+            .actions()
+            .contains(&("limits_changed".to_owned(), Some(Outcome::Ok)))
+    );
+    // In force from the next Run on.
+    let chain = CorrelationId::new();
+    deliver(&s, &message("coder", None, chain)).await;
+    let reason = deliver_halted(&s, &message("coder", None, chain)).await;
+    assert_eq!(reason, "the chain reached its limit of 1 Runs");
+
+    let again = setup_on(pool, Vec::new()).await;
+    assert_eq!(again.runtime.limits(&operator()).await.unwrap(), set);
+    let zero = LimitSettings {
+        run_minutes: 0,
+        ..set
+    };
+    assert!(matches!(
+        again.runtime.set_limits(&operator(), zero).await,
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        again.runtime.limits(&agent_caller()).await,
+        Err(Error::Forbidden(_))
+    ));
 }
 
 #[tokio::test]

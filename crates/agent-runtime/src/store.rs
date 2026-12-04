@@ -1,6 +1,6 @@
 //! Runs as Agent Runtime keeps them, on SQLite (D33, D97).
 
-use control_plane_common::runtime::{RunFilter, RunOutcome, RunRecord, Usage};
+use control_plane_common::runtime::{LimitSettings, RunFilter, RunOutcome, RunRecord, Usage};
 use control_plane_common::{Alias, CorrelationId, Error, Result, RunId, Timestamp, parse_stored};
 use sqlx::SqlitePool;
 
@@ -16,6 +16,30 @@ impl RunStore {
     pub(crate) async fn new(pool: SqlitePool) -> Result<Self> {
         sqlx::migrate!().run(&pool).await.map_err(Error::internal)?;
         Ok(Self { pool })
+    }
+
+    /// The safeguards the operator set, if any (D130).
+    pub(crate) async fn limits(&self) -> Result<Option<LimitSettings>> {
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'limits'")
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(Error::internal)?;
+        value
+            .map(|v| serde_json::from_str(&v).map_err(Error::internal))
+            .transpose()
+    }
+
+    pub(crate) async fn set_limits(&self, limits: &LimitSettings) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES ('limits', ?)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(serde_json::to_string(limits).map_err(Error::internal)?)
+        .execute(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        Ok(())
     }
 
     pub(crate) async fn begin(&self, run: &RunRecord) -> Result<()> {

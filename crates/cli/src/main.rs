@@ -10,6 +10,7 @@ use clap::{Args, Parser, Subcommand};
 use client::Client;
 use control_plane_common::broker::NewMessage;
 use control_plane_common::registry::{Adapter, Agent, AgentCard, Link, LinkEdit};
+use control_plane_common::runtime::LimitsEdit;
 use control_plane_common::schedules::{NewSchedule, ScheduleUpdate};
 use control_plane_common::skills::{GitSkill, SkillEnable};
 use control_plane_common::status::Status;
@@ -101,6 +102,9 @@ enum Command {
     /// Who may write to whom, one link at a time (D126).
     #[command(subcommand)]
     Links(LinksCommand),
+    /// The safeguards against a runaway chain (D100, D130).
+    #[command(subcommand)]
+    Limits(LimitsCommand),
     /// The skill library (D109).
     #[command(subcommand)]
     Skills(SkillsCommand),
@@ -187,6 +191,29 @@ enum LinksCommand {
     Allow { from: Alias, to: Alias },
     /// Takes that back.
     Revoke { from: Alias, to: Alias },
+}
+
+#[derive(Subcommand)]
+enum LimitsCommand {
+    /// The limits in force.
+    Show,
+    /// Changes the limits given; the others stay. They hold from the next Run on.
+    Set {
+        /// Runs one chain may take since it began or was last resumed.
+        #[arg(long)]
+        runs_per_chain: Option<u32>,
+        /// Dollars one chain may spend since it began or was last resumed.
+        #[arg(long)]
+        cost_per_chain_usd: Option<f64>,
+        /// Runs one agent may start within the wake window.
+        #[arg(long)]
+        wakes_per_agent: Option<u32>,
+        #[arg(long)]
+        wake_window_minutes: Option<u32>,
+        /// Minutes one Run may work before it is aborted.
+        #[arg(long)]
+        run_minutes: Option<u32>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -521,6 +548,23 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
                 },
             };
             (Method::PATCH, "/v1/links".into(), Some(json(edit)))
+        }
+        Command::Limits(LimitsCommand::Show) => (Method::GET, "/v1/limits".into(), None),
+        Command::Limits(LimitsCommand::Set {
+            runs_per_chain,
+            cost_per_chain_usd,
+            wakes_per_agent,
+            wake_window_minutes,
+            run_minutes,
+        }) => {
+            let edit = LimitsEdit {
+                runs_per_chain,
+                cost_per_chain_usd,
+                wakes_per_agent,
+                wake_window_minutes,
+                run_minutes,
+            };
+            (Method::PATCH, "/v1/limits".into(), Some(json(edit)))
         }
         Command::Adapters(AdaptersCommand::List) => (Method::GET, "/v1/adapters".into(), None),
         Command::Adapters(AdaptersCommand::Create { alias, title, to }) => {

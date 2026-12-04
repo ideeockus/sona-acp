@@ -29,7 +29,8 @@ use control_plane_common::registry::{
     ModelRef,
 };
 use control_plane_common::runtime::{
-    ModelInfo, ModelProxy, RunControl, RunFilter, RunRecord, TranscriptEntry,
+    LimitSettings, LimitsEdit, ModelInfo, ModelProxy, RunControl, RunFilter, RunRecord,
+    TranscriptEntry,
 };
 use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Schedules};
 use control_plane_common::skills::{
@@ -106,6 +107,7 @@ pub fn router(services: Services) -> Router {
         .route("/v1/runs/{id}/transcript", get(run_transcript))
         .route("/v1/journal", get(read_journal))
         .route("/v1/models", get(list_models))
+        .route("/v1/limits", get(get_limits).patch(edit_limits))
         .route(
             "/v1/files",
             post(upload_file)
@@ -848,6 +850,24 @@ async fn list_models(
     Authenticated(caller): Authenticated,
 ) -> Reply<Vec<ModelInfo>> {
     Ok(Json(s.runs.models(&caller).await?))
+}
+
+/// The safeguards in force, and setting them from the UI or `sapctl` (D130).
+async fn get_limits(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+) -> Reply<LimitSettings> {
+    Ok(Json(s.runs.limits(&caller).await?))
+}
+
+/// Changes the limits it names; the rest stay.
+async fn edit_limits(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Body(edit): Body<LimitsEdit>,
+) -> Reply<LimitSettings> {
+    let limits = edit.apply(s.runs.limits(&caller).await?);
+    Ok(Json(s.runs.set_limits(&caller, limits).await?))
 }
 
 /// Registry first, so no new Run starts; then the running one is aborted (D101).

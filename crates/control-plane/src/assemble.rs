@@ -232,7 +232,7 @@ async fn runtime(
             providers: providers(&config.providers)?,
             // Numbers to be tuned on the first real runs (D91).
             retry_delays: vec![Duration::from_secs(30), Duration::from_secs(120)],
-            limits: config.limits.to_runtime(),
+            limits: config.limits.into(),
         },
         pool,
         with,

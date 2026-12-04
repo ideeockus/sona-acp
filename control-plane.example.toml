@@ -35,11 +35,12 @@ anthropic = "ANTHROPIC_API_KEY"
 # opencode-go = "OPENCODE_API_KEY"
 
 # Safeguards against a runaway chain (D100): a trip stops the chain, and
-# `sapctl resume` starts its count afresh. These are the defaults.
+# `sapctl resume` starts its count afresh. These are the defaults; once the
+# operator sets limits in Settings or with `sapctl limits set`, those hold (D130).
 # [limits]
-# runs_per_chain = 30
+# runs_per_chain = 100
 # cost_per_chain_usd = 5.0
-# wakes_per_agent = 20
+# wakes_per_agent = 40
 # wake_window_minutes = 10
 # run_minutes = 120
 
