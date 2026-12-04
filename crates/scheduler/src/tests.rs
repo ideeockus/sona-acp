@@ -44,6 +44,9 @@ impl MessageBroker for Broker {
     async fn read_messages(&self, _: &Caller, _: SessionKey) -> Result<Vec<Message>> {
         unimplemented!()
     }
+    async fn sent(&self, _: &Caller) -> Result<Vec<Message>> {
+        unimplemented!()
+    }
     async fn conversations(&self, _: &Caller) -> Result<Vec<Conversation>> {
         unimplemented!()
     }

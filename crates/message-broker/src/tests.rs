@@ -1347,3 +1347,39 @@ async fn a_thread_shows_what_agents_said_to_each_other_without_the_text() {
         Err(Error::Forbidden(_))
     ));
 }
+
+#[tokio::test]
+async fn an_agent_sees_what_it_sent_in_its_chain_from_every_session() {
+    let s = setup().await;
+    let chain = CorrelationId::new();
+    let manager = agent("manager", chain);
+    let task = TaskId::new();
+    s.broker
+        .send(&manager, to("coder", "in the chain's session", None))
+        .await
+        .unwrap();
+    s.broker
+        .send(&manager, to("coder", "in a task's session", Some(task)))
+        .await
+        .unwrap();
+    // Another chain of the same agent, and another agent in this chain.
+    s.broker
+        .send(
+            &agent("manager", CorrelationId::new()),
+            to("coder", "elsewhere", None),
+        )
+        .await
+        .unwrap();
+    s.broker
+        .send(&agent("coder", chain), to("manager", "not mine", None))
+        .await
+        .unwrap();
+
+    let sent = s.broker.sent(&manager).await.unwrap();
+    let bodies: Vec<_> = sent.iter().map(|m| m.body.as_str()).collect();
+    assert_eq!(bodies, ["in the chain's session", "in a task's session"]);
+    assert!(matches!(
+        s.broker.sent(&operator()).await,
+        Err(Error::Forbidden(_))
+    ));
+}

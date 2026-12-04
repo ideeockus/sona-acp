@@ -69,6 +69,19 @@ const readMessages = defineTool({
   },
 });
 
+// Each task gets its own session and the chain one more; none sees another's history (D78, D129).
+const sentMessages = defineTool({
+  name: "sent_messages",
+  label: "Sent messages",
+  description:
+    "What you sent in this chain from all your sessions, oldest first, at most the last fifty. " +
+    "A message from you that this session does not remember was sent by you in another session.",
+  parameters: Type.Object({}),
+  async execute() {
+    return reply(await call("GET", "/v1/sent"));
+  },
+});
+
 const taskCreate = defineTool({
   name: "task_create",
   label: "Create task",
@@ -323,6 +336,7 @@ export const tools = [
   skillPropose,
   sendMessage,
   readMessages,
+  sentMessages,
   taskCreate,
   taskGet,
   taskUpdate,

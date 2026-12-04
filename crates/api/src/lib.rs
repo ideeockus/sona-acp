@@ -78,6 +78,7 @@ pub fn router(services: Services) -> Router {
         )
         .route("/v1/messages", post(send_message))
         .route("/v1/sessions/{session}/messages", get(read_messages))
+        .route("/v1/sent", get(sent_messages))
         .route("/v1/conversations", get(conversations))
         .route("/v1/conversations/{agent}/threads", get(threads))
         .route("/v1/conversations/{agent}/messages", get(conversation))
@@ -195,6 +196,14 @@ async fn read_messages(
 ) -> Reply<Vec<Message>> {
     let session: SessionKey = session.parse().map_err(Error::InvalidInput)?;
     Ok(Json(s.broker.read_messages(&caller, session).await?))
+}
+
+/// What the calling agent sent in its chain, from all its sessions (D129).
+async fn sent_messages(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+) -> Reply<Vec<Message>> {
+    Ok(Json(s.broker.sent(&caller).await?))
 }
 
 #[derive(Deserialize)]

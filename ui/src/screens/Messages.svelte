@@ -381,8 +381,14 @@
               {/if}
             </li>
           {/if}
-          {#if stopped(thread.chain)}
-            <li class="failing mono small"><span><span class="failed">stopped</span> · messages wait until the chain is resumed</span></li>
+          {@const halt = status?.stopped_chains.find((c) => c.chain === thread.chain)}
+          {#if halt}
+            <li class="failing mono small">
+              <span><span class="failed">stopped</span> · {halt.reason ?? "by you"} · messages wait until the chain is resumed</span>
+              <span class="actions">
+                <button class="text-button" onclick={() => act(`/chains/${thread.chain}/resume`)}>Resume</button>
+              </span>
+            </li>
           {/if}
         {/if}
       </ol>

@@ -111,7 +111,7 @@ Workdir живёт дольше Run. Это локальный рабочий д
 }
 ```
 
-`model` — одна из моделей, на которые у Pi есть ключ (D104). `access` — группы инструментов (D99): `read_files` (`read`, `ls`, `grep`, `find`), `write_files` (`write`, `edit`), `shell` (`bash`), `tasks` (`task_*`), `send_messages` (`send_message`), `files` (`file_upload`, `file_download`, `file_list`). Без гранта есть у всех: `read_messages` (D94), память `memory_*` (D108) и `skill_propose` (D109). `skills` — из библиотеки (D109). Коннекторы появятся позже (O10).
+`model` — одна из моделей, на которые у Pi есть ключ (D104). `access` — группы инструментов (D99): `read_files` (`read`, `ls`, `grep`, `find`), `write_files` (`write`, `edit`), `shell` (`bash`), `tasks` (`task_*`), `send_messages` (`send_message`, `sent_messages`), `files` (`file_upload`, `file_download`, `file_list`). Без гранта есть у всех: `read_messages` (D94), память `memory_*` (D108) и `skill_propose` (D109). `skills` — из библиотеки (D109). Коннекторы появятся позже (O10).
 
 Карточка — декларация. Права проверяются при каждом обращении. Совместимость с A2A не нужна.
 
@@ -220,7 +220,7 @@ Launcher — абстракция `start(RunSpec)` → поток stdio и ко�
 
 | Группа | Инструменты |
 |---|---|
-| Сообщения | `send_message`, `read_messages` |
+| Сообщения | `send_message`, `read_messages`, `sent_messages` (D129) |
 | Задачи | `create_task`, `get_task`, `update_task` |
 | Файлы | `put_file`, `get_file`, `list_files` |
 | Память | `memory_add`, `memory_list`, `memory_search`, `memory_delete` |

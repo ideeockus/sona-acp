@@ -179,6 +179,13 @@ fn operator_only(caller: &Caller) -> Result<()> {
     }
 }
 
+fn agent_only(caller: &Caller) -> Result<()> {
+    match caller {
+        Caller::Agent { .. } => Ok(()),
+        _ => Err(Error::Forbidden("not an agent".to_owned())),
+    }
+}
+
 /// Stores the sender it was given, so tests can see who the API said was calling.
 /// Every message is in one chain.
 struct Broker {
@@ -205,6 +212,10 @@ impl MessageBroker for Broker {
         })
     }
     async fn read_messages(&self, _: &Caller, _: SessionKey) -> Result<Vec<Message>> {
+        Ok(Vec::new())
+    }
+    async fn sent(&self, caller: &Caller) -> Result<Vec<Message>> {
+        agent_only(caller)?;
         Ok(Vec::new())
     }
     async fn conversations(&self, caller: &Caller) -> Result<Vec<Conversation>> {
@@ -906,6 +917,15 @@ async fn sessions_are_read_by_key() {
     )
     .await;
     assert_eq!((status, messages), (StatusCode::OK, json!([])));
+}
+
+#[tokio::test]
+async fn what_was_sent_is_for_an_agent() {
+    let s = setup();
+    let (status, sent) = call(&s.app, Method::GET, "/v1/sent", Some(AGENT), None).await;
+    assert_eq!((status, sent), (StatusCode::OK, json!([])));
+    let (status, _) = call(&s.app, Method::GET, "/v1/sent", Some(OPERATOR), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

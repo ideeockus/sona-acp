@@ -17,6 +17,10 @@ pub fn run_context(
          Session: {session}. Chain: {correlation_id}.\n\
          You are notified of new messages without their text; \
          read them with the read_messages tool.\n\
+         You work in several sessions: one per task, one per chain for messages without \
+         a task. Each has its own history and sees nothing of the others, so a message \
+         from you that you do not remember was sent by you in another session. \
+         The control plane sets every sender: no one can write in your name.\n\
          Your memory outlives sessions, and none of it is shown to you by itself: \
          memory_search it for what you may already know, memory_add facts and decisions \
          worth keeping, memory_delete what is no longer true.\n\
@@ -27,6 +31,7 @@ pub fn run_context(
     if addressees.is_empty() {
         text.push_str("You may not message anyone.\n");
     } else {
+        text.push_str("sent_messages lists what you sent in this chain from all your sessions.\n");
         text.push_str("You may message:\n");
         for (alias, title) in addressees {
             match title {
@@ -95,5 +100,7 @@ mod tests {
         assert!(text.starts_with("You are @coder.\n"));
         assert!(text.contains(&format!("Session: task-{task}. Chain: {chain}.")));
         assert!(text.contains("- @manager: Coordinates work\n- @user\n"));
+        assert!(text.contains("sees nothing of the others"));
+        assert!(text.contains("sent_messages lists"));
     }
 }

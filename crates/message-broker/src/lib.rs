@@ -420,6 +420,32 @@ impl MessageBroker for SqliteBroker {
         Ok(unread)
     }
 
+    async fn sent(&self, caller: &Caller) -> Result<Vec<Message>> {
+        let Caller::Agent {
+            alias,
+            correlation_id,
+            ..
+        } = caller
+        else {
+            return Err(Error::Forbidden(
+                "only an agent in a Run reads what it sent".to_owned(),
+            ));
+        };
+        let mut rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE sender = ? AND correlation_id = ?
+             ORDER BY seq DESC LIMIT ?"
+        ))
+        .bind(alias.as_str())
+        .bind(correlation_id.to_string())
+        .bind(PAGE)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        rows.reverse();
+        rows.into_iter().map(Row::into_message).collect()
+    }
+
     async fn conversations(&self, caller: &Caller) -> Result<Vec<Conversation>> {
         caller.require_operator()?;
         let operator = caller.alias().as_str();

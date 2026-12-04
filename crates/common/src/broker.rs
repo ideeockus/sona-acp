@@ -135,6 +135,11 @@ pub trait MessageBroker: Send + Sync {
     /// The cursor does not move: only a finished Run moves it (D49).
     async fn read_messages(&self, caller: &Caller, session: SessionKey) -> Result<Vec<Message>>;
 
+    /// What the calling agent sent in its Run's chain, from any of its sessions,
+    /// oldest first, at most the newest fifty (D129). A session sees only its own
+    /// history: this is how it learns what its other sessions said. Agents only.
+    async fn sent(&self, caller: &Caller) -> Result<Vec<Message>>;
+
     /// The agents the operator talks to, the latest first (D102). Operator only.
     async fn conversations(&self, caller: &Caller) -> Result<Vec<Conversation>>;
 

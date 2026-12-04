@@ -87,7 +87,7 @@ impl Access {
             Self::WriteFiles => &["write", "edit"],
             Self::Shell => &["bash"],
             Self::Tasks => &["task_create", "task_get", "task_update"],
-            Self::SendMessages => &["send_message"],
+            Self::SendMessages => &["send_message", "sent_messages"],
             Self::Files => &["file_upload", "file_download", "file_list"],
             Self::Web => &["web_fetch", "web_search"],
         }
@@ -348,7 +348,8 @@ mod tests {
                 "ls",
                 "grep",
                 "find",
-                "send_message"
+                "send_message",
+                "sent_messages"
             ]
         );
         assert!(card.may_use("read_messages"));
