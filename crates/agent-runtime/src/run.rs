@@ -3,16 +3,20 @@
 use crate::context::{notification, run_context};
 use crate::launcher::{Mount, RunSpec};
 use crate::rpc::{Command, CommandWriter, Event, EventReader};
-use crate::runtime::{Active, Inner};
+use crate::runtime::{Active, Inner, ProviderKey};
 use control_plane_common::broker::{InboxBatch, Message};
 use control_plane_common::journal::{Component, Event as JournalEvent, Outcome};
 use control_plane_common::layout::{EXTENSION_DIR, PI_DIR, SESSIONS_DIR, SKILLS_DIR, WORKDIR};
-use control_plane_common::registry::{AgentCard, AgentState, Secret};
-use control_plane_common::runtime::{ActiveRun, RunOutcome, RunRecord, Usage};
+use control_plane_common::registry::{AgentCard, AgentState, ModelRef, Secret};
+use control_plane_common::runtime::{ActiveRun, MODEL_HEADER, RunOutcome, RunRecord, Usage};
 use control_plane_common::{
     Alias, Caller, CorrelationId, Error, MessageId, Result, RunId, SessionKey, TaskId, Timestamp,
 };
 use std::collections::HashSet;
+
+/// Where Pi finds the Run token: our extension reads it, and `models.json` names it
+/// as the key for the key proxy (D127).
+const RUN_TOKEN_ENV: &str = "SONA_PLANE_RUN_TOKEN";
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -282,7 +286,7 @@ impl Inner {
                 .await
                 .map_err(Error::internal)?;
         }
-        self.prepare_pi_dir(&pi_dir).await?;
+        self.prepare_run_pi_dir(&pi_dir, &run.card.model).await?;
 
         let context = run_context(
             &run.card.alias,
@@ -490,7 +494,7 @@ impl Inner {
     fn pi_env(&self, run: &Run, token: &Secret) -> Vec<(String, String)> {
         let session = run.batch.session.to_string();
         let mut env: Vec<(String, String)> = [
-            ("SONA_PLANE_RUN_TOKEN", token.expose()),
+            (RUN_TOKEN_ENV, token.expose()),
             ("SONA_PLANE_API_URL", &self.config.api_url),
             // What `read_messages` reads, so the model never has to copy it (D78).
             ("SONA_PLANE_SESSION", &session),
@@ -498,12 +502,6 @@ impl Inner {
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .to_vec();
         env.extend(self.pi_home_env());
-        env.extend(
-            self.config
-                .providers
-                .iter()
-                .map(|p| (p.variable.clone(), p.key.expose().to_owned())),
-        );
         env
     }
 
@@ -520,7 +518,35 @@ impl Inner {
         .to_vec()
     }
 
-    /// Pi's directory, with our providers in it (D62).
+    /// Pi's directory for a Run (D62), with a `models.json` that sends each of our
+    /// providers to the key proxy (D127).
+    async fn prepare_run_pi_dir(&self, pi_dir: &Path, model: &ModelRef) -> Result<()> {
+        tokio::fs::create_dir_all(pi_dir)
+            .await
+            .map_err(Error::internal)?;
+        let operators = match &self.config.models_json {
+            Some(path) => {
+                let text = tokio::fs::read_to_string(path)
+                    .await
+                    .map_err(Error::internal)?;
+                serde_json::from_str(&text)
+                    .map_err(|e| Error::Internal(format!("{}: {e}", path.display())))?
+            }
+            None => serde_json::json!({}),
+        };
+        let models = through_proxy(
+            operators,
+            &self.config.providers,
+            &self.config.api_url,
+            model,
+        )?;
+        tokio::fs::write(pi_dir.join("models.json"), models.to_string())
+            .await
+            .map_err(Error::internal)
+    }
+
+    /// Pi's directory as the operator's `models.json` leaves it: for Pi that lists
+    /// models (D104).
     pub(crate) async fn prepare_pi_dir(&self, pi_dir: &Path) -> Result<()> {
         tokio::fs::create_dir_all(pi_dir)
             .await
@@ -561,6 +587,59 @@ impl Inner {
     }
 }
 
+/// The operator's `models.json` with each of our providers sent to the key proxy:
+/// its address in place of the provider's, the Run token in place of the key, and
+/// the agent's model named in every request (D127). A model's own address would go
+/// around the proxy, so it is dropped: the proxy knows it from Pi's catalog.
+fn through_proxy(
+    mut models: serde_json::Value,
+    providers: &[ProviderKey],
+    api_url: &str,
+    model: &ModelRef,
+) -> Result<serde_json::Value> {
+    use serde_json::{Map, Value, json};
+    fn object<'a>(value: &'a mut Value, what: &str) -> Result<&'a mut Map<String, Value>> {
+        value
+            .as_object_mut()
+            .ok_or_else(|| Error::Internal(format!("models.json: {what} is not an object")))
+    }
+    let all = object(&mut models, "the file")?
+        .entry("providers")
+        .or_insert_with(|| json!({}));
+    let all = object(all, "providers")?;
+    for provider in providers {
+        let entry = all
+            .entry(provider.provider.clone())
+            .or_insert_with(|| json!({}));
+        let entry = object(entry, &provider.provider)?;
+        entry.insert(
+            "baseUrl".to_owned(),
+            json!(format!(
+                "{}/v1/llm/{}",
+                api_url.trim_end_matches('/'),
+                provider.provider
+            )),
+        );
+        entry.insert("apiKey".to_owned(), json!(format!("${RUN_TOKEN_ENV}")));
+        if let Some(Value::Array(list)) = entry.get_mut("models") {
+            for listed in list.iter_mut().filter_map(Value::as_object_mut) {
+                listed.remove("baseUrl");
+            }
+        }
+        if provider.provider == model.provider {
+            let overrides = entry.entry("modelOverrides").or_insert_with(|| json!({}));
+            let ours = object(overrides, "modelOverrides")?
+                .entry(model.id.clone())
+                .or_insert_with(|| json!({}));
+            let headers = object(ours, &model.id)?
+                .entry("headers")
+                .or_insert_with(|| json!({}));
+            object(headers, "headers")?.insert(MODEL_HEADER.to_owned(), json!(model.id));
+        }
+    }
+    Ok(models)
+}
+
 /// Starts a stop: Pi is aborted now if it works, else once it starts (D27), and has
 /// `ABORT_GRACE` to settle.
 async fn abort(
@@ -586,4 +665,79 @@ fn newest(messages: &[Message]) -> Result<MessageId> {
         .last()
         .map(|m| m.id)
         .ok_or_else(|| Error::Internal("empty batch".to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn key(provider: &str) -> ProviderKey {
+        ProviderKey {
+            provider: provider.to_owned(),
+            variable: "KEY".to_owned(),
+            key: Secret::new("real-key".to_owned()),
+        }
+    }
+
+    #[test]
+    fn models_json_sends_our_providers_through_the_proxy() {
+        let operators = json!({ "providers": {
+            "fake": {
+                "baseUrl": "http://provider.test/v1",
+                "api": "openai-completions",
+                "apiKey": "$FAKE_KEY",
+                "models": [{ "id": "fake-1", "baseUrl": "http://elsewhere.test/v1" }],
+            },
+            "local": { "baseUrl": "http://localhost:11434/v1", "apiKey": "ollama" },
+        } });
+        let model = ModelRef {
+            provider: "fake".to_owned(),
+            id: "fake-1".to_owned(),
+        };
+        let models = through_proxy(
+            operators,
+            &[key("fake"), key("anthropic")],
+            "http://172.30.0.1:7700/",
+            &model,
+        )
+        .unwrap();
+        assert_eq!(
+            models["providers"]["fake"],
+            json!({
+                "baseUrl": "http://172.30.0.1:7700/v1/llm/fake",
+                "api": "openai-completions",
+                "apiKey": "$SONA_PLANE_RUN_TOKEN",
+                "models": [{ "id": "fake-1" }],
+                "modelOverrides": { "fake-1": { "headers": { "x-sona-model": "fake-1" } } },
+            })
+        );
+        // A built-in provider keeps its models; it is not the agent's, so no header.
+        assert_eq!(
+            models["providers"]["anthropic"],
+            json!({
+                "baseUrl": "http://172.30.0.1:7700/v1/llm/anthropic",
+                "apiKey": "$SONA_PLANE_RUN_TOKEN",
+            })
+        );
+        // Not ours: left as it is.
+        assert_eq!(models["providers"]["local"]["apiKey"], "ollama");
+        assert!(!models.to_string().contains("real-key"));
+    }
+
+    #[test]
+    fn a_models_json_of_another_shape_is_refused() {
+        let model = ModelRef {
+            provider: "fake".to_owned(),
+            id: "fake-1".to_owned(),
+        };
+        for broken in [
+            json!([]),
+            json!({ "providers": [] }),
+            json!({ "providers": { "fake": 1 } }),
+        ] {
+            let result = through_proxy(broken.clone(), &[key("fake")], "http://api.test", &model);
+            assert!(matches!(result, Err(Error::Internal(_))), "{broken}");
+        }
+    }
 }

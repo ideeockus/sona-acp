@@ -625,7 +625,12 @@ async fn a_run_delivers_its_batch_and_cleans_up() {
     assert!(env_of(&spec, "SONA_PLANE_RUN_TOKEN").starts_with("sona_plane_rt_"));
     assert_eq!(env_of(&spec, "SONA_PLANE_API_URL"), "http://api.test");
     assert_eq!(env_of(&spec, "SONA_PLANE_SESSION"), format!("task-{task}"));
-    assert_eq!(env_of(&spec, "FAKE_KEY"), "k");
+    // The provider's key stays with the control plane (D127).
+    assert!(
+        spec.env
+            .iter()
+            .all(|(name, value)| name != "FAKE_KEY" && value != "k")
+    );
     assert_eq!(env_of(&spec, "PI_CODING_AGENT_DIR"), "/agent/pi");
     let mounted = |inside: &str| {
         let mount = spec.mounts.iter().find(|m| m.inside == inside).unwrap();
@@ -1351,6 +1356,24 @@ async fn a_run_reaches_only_its_model_and_the_key_is_added_on_the_way() {
     s.inbox.add(message("coder", None, CorrelationId::new()));
     eventually("run started", || s.pi.specs.lock().unwrap().len() == 1).await;
     let run = s.runtime.active_runs(&operator()).await.unwrap().remove(0);
+    // Pi of the Run is sent to the proxy, the token for its key.
+    let spec = s.pi.specs.lock().unwrap()[0].clone();
+    let pi_dir = &spec
+        .mounts
+        .iter()
+        .find(|m| m.inside == "/agent/pi")
+        .unwrap()
+        .host;
+    let models: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(pi_dir.join("models.json")).unwrap()).unwrap();
+    assert_eq!(
+        models["providers"]["fake"],
+        serde_json::json!({
+            "baseUrl": "http://api.test/v1/llm/fake",
+            "apiKey": "$SONA_PLANE_RUN_TOKEN",
+            "modelOverrides": { "fake-1": { "headers": { "x-sona-model": "fake-1" } } },
+        })
+    );
     let coder = Caller::Agent {
         alias: alias_of("coder"),
         run_id: run.run_id,

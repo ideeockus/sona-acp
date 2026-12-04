@@ -20,7 +20,7 @@
 //! ```
 
 use axum::extract::State;
-use axum::http::header;
+use axum::http::{HeaderMap, header};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -134,7 +134,7 @@ async fn an_agent_answers_the_operator_past_gateway() {
         .iter()
         .find(|e| e["component"] == "gateway" && e["action"] == "read")
         .unwrap();
-    assert_eq!(read["path"], "/etc/hosts");
+    assert_eq!(read["target"], "/etc/hosts");
     let finished = journal
         .as_array()
         .unwrap()
@@ -215,7 +215,14 @@ async fn an_agent_answers_the_operator_past_gateway() {
     let requests = model.requests.lock().unwrap();
     let seen = serde_json::to_string(&requests.last().unwrap()["messages"]).unwrap();
     assert!(seen.contains("read may not access /etc/hosts"), "{seen}");
+    // Pi had only its Run token: the key came from the control plane on the way.
+    let keys = model.keys.lock().unwrap();
+    assert!(
+        !keys.is_empty() && keys.iter().all(|k| k == "Bearer stub"),
+        "{keys:?}"
+    );
 
+    drop(keys);
     drop(requests);
     drop(control_plane);
     std::fs::remove_dir_all(&root).unwrap();
@@ -437,8 +444,14 @@ async fn an_agent_remembers_and_proposes_a_skill_another_reads() {
         (Some("csv-export"), Some(false))
     );
     assert_eq!(skills[0]["source"]["by"], "coder");
+    // Enabled at the version the operator reviewed (D116).
+    let version = skills[0]["version"].clone();
     operator
-        .call("POST", "/v1/skills/csv-export/enable", None)
+        .call(
+            "POST",
+            "/v1/skills/csv-export/enable",
+            Some(json!({ "version": version })),
+        )
         .await;
     add_agent(
         operator,
@@ -452,7 +465,7 @@ async fn an_agent_remembers_and_proposes_a_skill_another_reads() {
     let read = |path: &str| {
         journal
             .iter()
-            .find(|e| e["action"] == "read" && e["path"] == path && e["decision"].is_string())
+            .find(|e| e["action"] == "read" && e["target"] == path && e["decision"].is_string())
             .map(|e| text(&e["decision"]))
     };
     assert_eq!(
@@ -813,6 +826,8 @@ impl Site {
 #[derive(Default)]
 struct Model {
     requests: Mutex<Vec<Value>>,
+    /// The `Authorization` of each request: the key the proxy added (D127).
+    keys: Mutex<Vec<String>>,
     /// Never answers.
     hang: bool,
     /// By agent alias; others play `script()`.
@@ -900,8 +915,14 @@ impl Model {
 
 async fn complete(
     State(model): State<Arc<Model>>,
+    headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
+    let key = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    model.keys.lock().unwrap().push(key.to_owned());
     let results = request["messages"]
         .as_array()
         .into_iter()
@@ -956,7 +977,8 @@ impl ControlPlane {
         let extension = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension/src");
         let models = root.join("models.json");
         let provider = json!({ "providers": { "fake": {
-            "baseUrl": format!("http://{}:{model_port}/v1", site.host),
+            // The control plane calls the model, not the container (D127).
+            "baseUrl": format!("http://{}:{model_port}/v1", site.listen),
             "api": "openai-completions",
             "apiKey": "$FAKE_LLM_KEY",
             "models": [{ "id": "fake-1" }],
