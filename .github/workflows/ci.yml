@@ -90,7 +90,7 @@ jobs:
           docker network create --internal --subnet 172.30.0.0/24
           -o com.docker.network.bridge.enable_icc=false sona-agents
 
-      # The host reaches the peer, so a failure from another agent means isolation (O41).
+      # The host reaches the peer, so a failure from another agent means isolation (D88, D128).
       - name: Check that agents cannot reach each other
         run: |
           docker run -d --rm --name peer --network sona-agents --entrypoint node \
