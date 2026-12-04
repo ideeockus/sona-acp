@@ -7,7 +7,7 @@ Control plane для агентов на базе Pi: идентичность, 
 ## Что нужно
 
 - Rust (stable), Docker, Node 22.
-- Ключ провайдера модели, который знает Pi: например, `OPENCODE_API_KEY` для `opencode-go` или `ANTHROPIC_API_KEY` для `anthropic`. Свой провайдер описывается в `models.json` (`models_json` в конфиге).
+- Ключ провайдера модели, который знает Pi: например, `OPENCODE_API_KEY` для `opencode-go` или `ANTHROPIC_API_KEY` для `anthropic`. Свой провайдер описывается в `models.json` (`models_json` в конфиге) и тоже называется в `[providers]`.
 
 ## Локально
 
@@ -27,10 +27,12 @@ agent_image = "sona-plane-agent:dev"
 extension = "/path/to/control-plane/extension/src"
 listen = "127.0.0.1:7700"
 api_url = "http://host.docker.internal:7700"
-provider_env = ["OPENCODE_API_KEY"]
+
+[providers]
+opencode-go = "OPENCODE_API_KEY"
 ```
 
-В конфиге только имена переменных. Сами ключи control plane берёт из своего окружения и передаёт агенту.
+В конфиге только имена переменных. Сами ключи control plane берёт из своего окружения; агенту их не передаёт (D127).
 
 `init` создаёт базы и один раз печатает credential оператора. Сохрани его: второй раз его не показать.
 

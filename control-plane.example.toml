@@ -1,12 +1,11 @@
 # The control plane configuration: control-plane --config <file> init | serve
-# No secrets here: provider_env names variables of the control plane's environment.
+# No secrets here: [providers] names variables of the control plane's environment.
 
 operator = "user"
 data_dir = "/var/lib/control-plane"
 agent_image = "sona-plane-agent:dev"
 extension = "/opt/control-plane/extension/src"
 # models_json = "/etc/control-plane/models.json"
-# provider_env = ["ANTHROPIC_API_KEY"]
 # journal_retention_days = 7
 
 # How agents reach the API (D88). The network is created once, by the operator:
@@ -24,6 +23,14 @@ agent_network = "sona-agents"
 # listen = "127.0.0.1:7700"
 # api_url = "http://host.docker.internal:7700"
 # agent_network = "sona-agents"
+
+# Model providers (D127): each with the variable that holds its key, read from the
+# control plane's environment. Pi gets no key: the API carries its requests to the
+# provider and adds the key on the way. The variable is the one Pi reads for that
+# provider, or the one your models.json names in apiKey.
+[providers]
+anthropic = "ANTHROPIC_API_KEY"
+# opencode-go = "OPENCODE_API_KEY"
 
 # Safeguards against a runaway chain (D100): a trip stops the chain, and
 # `sapctl resume` starts its count afresh. These are the defaults.

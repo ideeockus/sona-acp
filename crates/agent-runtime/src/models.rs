@@ -1,7 +1,8 @@
 //! The models Pi can run with the control plane's keys and providers (D104).
 //!
-//! Pi knows its catalog and which keys it has, so a short-lived Pi answers. It runs
-//! like a Run, in the same image and with the same environment, minus the agent.
+//! Pi knows its catalog, so a short-lived Pi answers. It runs like a Run, in the same
+//! image, minus the agent, and with a stand-in for each key: Pi lists a provider only
+//! when it has a key for it, and this Pi calls no model (D127).
 
 use crate::launcher::{Mount, RunSpec};
 use crate::rpc::{self, Command, CommandWriter, Event, EventReader};
@@ -15,6 +16,9 @@ use std::time::Duration;
 /// Pi answers in a second or two; longer means a stuck Docker.
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// What this Pi gets in place of each key.
+const STAND_IN_KEY: &str = "sona-plane-no-key";
+
 impl Inner {
     pub(crate) async fn read_models(&self) -> Result<Vec<ModelInfo>> {
         // Pi writes its auth and model stores here; nothing in it outlives the answer.
@@ -26,7 +30,14 @@ impl Inner {
         self.prepare_pi_dir(&pi_dir).await?;
         let models = self.ask_pi(&pi_dir).await;
         let _ = tokio::fs::remove_dir_all(&pi_dir).await;
-        models
+        // Pi may know more providers without a key, local ones say: only ours count.
+        let ours = |m: &ModelInfo| {
+            self.config
+                .providers
+                .iter()
+                .any(|p| p.provider == m.provider)
+        };
+        Ok(models?.into_iter().filter(ours).collect())
     }
 
     async fn ask_pi(&self, pi_dir: &Path) -> Result<Vec<ModelInfo>> {
@@ -35,7 +46,16 @@ impl Inner {
             args: ["--mode", "rpc", "--no-session"]
                 .map(str::to_owned)
                 .to_vec(),
-            env: self.pi_home_env(),
+            env: self
+                .pi_home_env()
+                .into_iter()
+                .chain(
+                    self.config
+                        .providers
+                        .iter()
+                        .map(|p| (p.variable.clone(), STAND_IN_KEY.to_owned())),
+                )
+                .collect(),
             mounts: vec![Mount {
                 host: pi_dir.to_path_buf(),
                 inside: PI_DIR.to_owned(),

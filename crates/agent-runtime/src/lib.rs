@@ -14,4 +14,4 @@ mod runtime;
 mod store;
 mod transcript;
 
-pub use runtime::{Collaborators, Limits, Runtime, RuntimeConfig};
+pub use runtime::{Collaborators, Limits, ProviderKey, Runtime, RuntimeConfig};

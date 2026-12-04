@@ -7,7 +7,7 @@ use crate::transcript;
 use async_trait::async_trait;
 use control_plane_common::broker::{InboxDelivery, Notifications};
 use control_plane_common::journal::{Component, Event, JournalWriter, Outcome};
-use control_plane_common::registry::{AgentDirectory, Credentials};
+use control_plane_common::registry::{AgentDirectory, Credentials, Secret};
 use control_plane_common::runtime::{
     ActiveRun, ModelInfo, RunControl, RunFilter, RunRecord, TranscriptEntry,
 };
@@ -33,12 +33,22 @@ pub struct RuntimeConfig {
     pub api_url: String,
     /// Model providers for Pi, copied into every Run's config (D62).
     pub models_json: Option<PathBuf>,
-    /// The model provider key, passed to Pi in the first slice (D32).
-    pub provider_env: Vec<(String, String)>,
+    /// The model providers Pi may use, with their keys (D127).
+    pub providers: Vec<ProviderKey>,
     /// The pause before each retry of a failed session. One failure more, and the
     /// session is stuck until the operator retries or skips it (D77).
     pub retry_delays: Vec<Duration>,
     pub limits: Limits,
+}
+
+/// A model provider and its key (D127). `Debug` shows the variable, never the key.
+#[derive(Clone, Debug)]
+pub struct ProviderKey {
+    /// As Pi names it: `anthropic`, `opencode-go`, or one of `models.json`.
+    pub provider: String,
+    /// The variable Pi reads the key from.
+    pub variable: String,
+    pub key: Secret,
 }
 
 /// Safeguards against a runaway chain (D100). A trip stops the chain until the

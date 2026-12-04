@@ -122,9 +122,9 @@
           {#if modelsError}
             <span class="hint error">{modelsError}</span>
           {:else if models?.length === 0}
-            <span class="hint">Pi has no models: pass a provider key through provider_env.</span>
+            <span class="hint">No models: add a provider to [providers] in the config.</span>
           {:else}
-            <span class="hint">Providers Pi has a key for.</span>
+            <span class="hint">Providers in the config.</span>
           {/if}
         </label>
         <label>

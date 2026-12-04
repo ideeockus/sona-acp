@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use control_plane_agent_runtime::launcher::{Launched, Launcher, Process, RunSpec};
-use control_plane_agent_runtime::{Collaborators, Limits, Runtime, RuntimeConfig};
+use control_plane_agent_runtime::{Collaborators, Limits, ProviderKey, Runtime, RuntimeConfig};
 use control_plane_common::broker::{InboxBatch, InboxDelivery, Message, Notifications};
 use control_plane_common::journal::{Event, JournalWriter, Outcome};
 use control_plane_common::registry::{
@@ -444,7 +444,7 @@ fn list_models() -> Launched {
         let mut lines = BufReader::new(pi_stdin).lines();
         if let Ok(Some(line)) = lines.next_line().await {
             assert_eq!(line, r#"{"type":"get_available_models"}"#);
-            let answer = br#"{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"fake-1","name":"Fake","provider":"fake","contextWindow":1000,"cost":{"input":1,"output":2}}]}}"#;
+            let answer = br#"{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"fake-1","name":"Fake","provider":"fake","contextWindow":1000,"cost":{"input":1,"output":2}},{"id":"llama","provider":"local"}]}}"#;
             pi_stdout.write_all(answer).await.unwrap();
             pi_stdout.write_all(b"\n").await.unwrap();
         }
@@ -497,7 +497,11 @@ async fn setup_with(pool: SqlitePool, scripts: Vec<Script>, limits: Limits) -> S
         extension: PathBuf::from("/opt/sona/extension"),
         api_url: "http://api.test".to_owned(),
         models_json: None,
-        provider_env: vec![("FAKE_KEY".to_owned(), "k".to_owned())],
+        providers: vec![ProviderKey {
+            provider: "fake".to_owned(),
+            variable: "FAKE_KEY".to_owned(),
+            key: Secret::new("k".to_owned()),
+        }],
         retry_delays: vec![Duration::from_millis(10), Duration::from_millis(20)],
         limits,
     };
@@ -939,7 +943,7 @@ async fn relative_paths_are_refused() {
         extension: PathBuf::from("/ext/sona.ts"),
         api_url: String::new(),
         models_json: None,
-        provider_env: Vec::new(),
+        providers: Vec::new(),
         retry_delays: Vec::new(),
         limits: Limits::default(),
     };
@@ -1258,9 +1262,10 @@ async fn models_come_from_pi_once_and_for_the_operator_only() {
     );
     assert_eq!(models[0].price.output, 2.0);
 
-    // Pi gets the provider keys, but nothing of a Run: no token, no agent's files.
+    // A provider not in the configuration is left out: Pi knew `local` without a key.
+    // Pi gets a stand-in for each key, and nothing of a Run: no token, no agent's files.
     let spec = s.pi.specs.lock().unwrap()[0].clone();
-    assert_eq!(env_of(&spec, "FAKE_KEY"), "k");
+    assert_eq!(env_of(&spec, "FAKE_KEY"), "sona-plane-no-key");
     assert!(
         spec.env
             .iter()

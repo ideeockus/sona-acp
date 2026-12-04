@@ -491,13 +491,18 @@ impl Inner {
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .to_vec();
         env.extend(self.pi_home_env());
+        env.extend(
+            self.config
+                .providers
+                .iter()
+                .map(|p| (p.variable.clone(), p.key.expose().to_owned())),
+        );
         env
     }
 
-    /// What every Pi gets, a Run or not: its own directory, no calls home, the
-    /// provider keys.
+    /// What every Pi gets, a Run or not: its own directory and no calls home.
     pub(crate) fn pi_home_env(&self) -> Vec<(String, String)> {
-        let mut env: Vec<(String, String)> = [
+        [
             ("PI_CODING_AGENT_DIR", PI_DIR),
             ("HOME", PI_DIR),
             ("PI_OFFLINE", "1"),
@@ -505,9 +510,7 @@ impl Inner {
             ("PI_TELEMETRY", "0"),
         ]
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .to_vec();
-        env.extend(self.config.provider_env.iter().cloned());
-        env
+        .to_vec()
     }
 
     /// Pi's directory, with our providers in it (D62).

@@ -1,6 +1,6 @@
 <!-- The models agents can run on (D104): what Pi offers with the keys it has, grouped by
-     provider. Read-only: a provider appears once the control plane passes its key to Pi
-     (provider_env in the config); without a key it is not here and not in the card form. -->
+     provider. Read-only: a provider appears once it is in [providers] of the config with
+     its key; without one it is not here and not in the card form. -->
 <script lang="ts">
   import { api, ApiError } from "../lib/api";
   import { modelLabel } from "../lib/format";
@@ -31,7 +31,7 @@
   {#if error}
     <p class="error" role="alert">{error}</p>
   {:else if models?.length === 0}
-    <p class="empty">Pi has no models: the control plane passes no provider key. Name the key's variable in provider_env in its config.</p>
+    <p class="empty">No models: the control plane has no provider. Add one to [providers] in its config, with the variable that holds its key.</p>
   {/if}
   {#each providers as provider (provider)}
     <section class="panel">

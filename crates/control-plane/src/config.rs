@@ -1,10 +1,11 @@
 //! The configuration file, TOML, given by `--config`.
 //!
-//! No secrets live here: `provider_env` names variables, and their values come from
-//! the control plane's own environment (D32).
+//! No secrets live here: `[providers]` names variables, and their values come from
+//! the control plane's own environment (D127).
 
 use control_plane_common::Alias;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,9 +30,11 @@ pub struct Config {
     pub extension: PathBuf,
     /// Model providers for Pi (D62). Absolute.
     pub models_json: Option<PathBuf>,
-    /// Environment variables passed on to Pi, such as the provider key (D32).
+    /// `[providers]`: each model provider Pi may use, with the variable of the
+    /// control plane's environment that holds its key (D127). Pi gets no key: its
+    /// requests to the model go through the key proxy.
     #[serde(default)]
-    pub provider_env: Vec<String>,
+    pub providers: BTreeMap<String, String>,
     /// Days of closed journal files to keep (D74).
     #[serde(default = "default_retention_days")]
     pub journal_retention_days: u32,
@@ -226,10 +229,37 @@ impl Config {
                 config.listen
             ));
         }
+        check_providers(&config.providers)?;
         config.limits.check()?;
         config.container.check()?;
         Ok(config)
     }
+}
+
+/// Provider names as Pi spells them, and variable names as a shell does.
+fn check_providers(providers: &BTreeMap<String, String>) -> Result<(), String> {
+    for (provider, variable) in providers {
+        let name_ok = !provider.is_empty()
+            && provider
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b));
+        if !name_ok {
+            return Err(format!(
+                "providers: {provider:?} is not a provider name: lowercase letters, digits, '-', '_' or '.'"
+            ));
+        }
+        let variable_ok = !variable.is_empty()
+            && !variable.as_bytes()[0].is_ascii_digit()
+            && variable
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !variable_ok {
+            return Err(format!(
+                "providers.{provider}: {variable:?} is not an environment variable name"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Loopback, or a private IPv4 address such as a Docker network gateway.
@@ -259,7 +289,7 @@ mod tests {
         assert_eq!(config.listen, "127.0.0.1:7700".parse().unwrap());
         assert!(config.agent_network.is_none());
         assert_eq!(config.journal_retention_days, 7);
-        assert!(config.provider_env.is_empty());
+        assert!(config.providers.is_empty());
         assert!(config.models_json.is_none());
         let limits = config.limits.to_runtime();
         assert_eq!(limits.runs_per_chain, 30);
@@ -335,6 +365,28 @@ mod tests {
         for public in ["0.0.0.0:7700", "[::]:7700", "203.0.113.5:7700"] {
             assert!(listen(public).unwrap_err().contains("private"), "{public}");
         }
+    }
+
+    #[test]
+    fn providers_name_a_variable_each() {
+        let config = Config::parse(&format!(
+            "{MINIMAL}\n[providers]\nopencode-go = \"OPENCODE_API_KEY\""
+        ))
+        .unwrap();
+        assert_eq!(config.providers["opencode-go"], "OPENCODE_API_KEY");
+        for invalid in [
+            "OpenAI = \"OPENAI_API_KEY\"",
+            "openai = \"\"",
+            "openai = \"1KEY\"",
+            "openai = \"OPENAI-KEY\"",
+        ] {
+            assert!(
+                Config::parse(&format!("{MINIMAL}\n[providers]\n{invalid}")).is_err(),
+                "{invalid}"
+            );
+        }
+        // The old list fails loudly instead of leaving Pi without a key.
+        assert!(Config::parse(&format!("{MINIMAL}\nprovider_env = [\"KEY\"]")).is_err());
     }
 
     #[test]

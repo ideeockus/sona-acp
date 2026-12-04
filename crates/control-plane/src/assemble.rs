@@ -9,12 +9,12 @@ use control_plane_agent_journal::{Clock, FileJournal};
 use control_plane_agent_memory::SqliteMemory;
 use control_plane_agent_registry::SqliteRegistry;
 use control_plane_agent_runtime::launcher::{ContainerUser, DockerLauncher};
-use control_plane_agent_runtime::{Collaborators, Runtime, RuntimeConfig};
+use control_plane_agent_runtime::{Collaborators, ProviderKey, Runtime, RuntimeConfig};
 use control_plane_api::Services;
 use control_plane_common::Timestamp;
 use control_plane_common::files::FileStorage;
 use control_plane_common::journal::JournalWriter;
-use control_plane_common::registry::Credentials;
+use control_plane_common::registry::{Credentials, Secret};
 use control_plane_common::tasks::TaskManager;
 use control_plane_file_storage::{NoFileStorage, S3Config, S3Store, SqliteFileStorage};
 use control_plane_message_broker::SqliteBroker;
@@ -23,6 +23,7 @@ use control_plane_skills::SqliteSkills;
 use control_plane_task_manager::SqliteTaskManager;
 use control_plane_tool_gateway::Gateway;
 use control_plane_web::{Brave, HttpWeb, RenderConfig, Renderer, SearXng, SearchProvider};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -227,7 +228,7 @@ async fn runtime(
             extension: config.extension,
             api_url: config.api_url,
             models_json: config.models_json,
-            provider_env: provider_env(&config.provider_env)?,
+            providers: providers(&config.providers)?,
             // Numbers to be tuned on the first real runs (D91).
             retry_delays: vec![Duration::from_secs(30), Duration::from_secs(120)],
             limits: config.limits.to_runtime(),
@@ -239,11 +240,18 @@ async fn runtime(
     Ok(Arc::new(runtime))
 }
 
-/// Takes the named variables from our environment. A missing one fails the start.
-fn provider_env(names: &[String]) -> Result<Vec<(String, String)>, String> {
+/// Each provider's key, from the variable the configuration names. A missing one
+/// fails the start.
+fn providers(names: &BTreeMap<String, String>) -> Result<Vec<ProviderKey>, String> {
     names
         .iter()
-        .map(|name| Ok((name.clone(), required_env(name)?)))
+        .map(|(provider, variable)| {
+            Ok(ProviderKey {
+                provider: provider.clone(),
+                variable: variable.clone(),
+                key: Secret::new(required_env(variable)?),
+            })
+        })
         .collect()
 }
 

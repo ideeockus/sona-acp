@@ -971,7 +971,7 @@ impl ControlPlane {
              agent_image = \"sona-plane-agent:dev\"\n\
              extension = \"{}\"\n\
              models_json = \"{}\"\n\
-             provider_env = [\"FAKE_LLM_KEY\"]\n",
+             providers = {{ fake = \"FAKE_LLM_KEY\" }}\n",
             root.join("data").display(),
             site.host,
             api.port(),

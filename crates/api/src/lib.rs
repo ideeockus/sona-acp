@@ -411,7 +411,7 @@ async fn check_model(s: &Services, caller: &Caller, model: &ModelRef) -> Result<
         return Ok(());
     }
     Err(Error::InvalidInput(format!(
-        "Pi has no model {}/{}: check the name, and that provider_env passes its key",
+        "Pi has no model {}/{}: check the name, and that [providers] in the config has its provider",
         model.provider, model.id
     )))
 }
