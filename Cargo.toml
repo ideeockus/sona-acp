@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+publish = false
+description = "Sona Agents Plane: a control plane for long-lived agents on Pi."
+
+[workspace.dependencies]
+async-trait = "0.1"
+axum = "0.8"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+control-plane-agent-journal = { path = "crates/agent-journal" }
+control-plane-agent-memory = { path = "crates/agent-memory" }
+control-plane-agent-registry = { path = "crates/agent-registry" }
+control-plane-agent-runtime = { path = "crates/agent-runtime" }
+control-plane-api = { path = "crates/api" }
+control-plane-common = { path = "crates/common" }
+control-plane-file-storage = { path = "crates/file-storage" }
+control-plane-message-broker = { path = "crates/message-broker" }
+control-plane-scheduler = { path = "crates/scheduler" }
+control-plane-skills = { path = "crates/skills" }
+control-plane-task-manager = { path = "crates/task-manager" }
+control-plane-test-support = { path = "crates/test-support" }
+control-plane-tool-gateway = { path = "crates/tool-gateway" }
+control-plane-web = { path = "crates/web" }
+croner = { version = "4.0.3", default-features = false, features = ["jiff"] }
+dom_smoothie = "0.19"
+encoding_rs = "0.8"
+flate2 = "1"
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false }
+htmd = "0.5"
+http-body-util = "0.1"
+jiff = { version = "0.2", features = ["serde"] }
+libc = "0.2"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rust-s3 = { version = "0.38", default-features = false, features = ["with-tokio", "fail-on-err"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite"] }
+thiserror = "2"
+tokio = "1"
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v7", "serde"] }

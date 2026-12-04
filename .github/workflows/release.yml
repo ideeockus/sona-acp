@@ -1,0 +1,77 @@
+name: Release
+
+# A tag v<version> builds what a Linux x86_64 host runs and publishes it as a GitHub
+# Release: one tarball and its SHA-256 (D128). The host builds the agent image from
+# the Dockerfile inside, which pins its base and Pi.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The tag names the version the binaries report.
+      - name: Check the tag against Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME, Cargo.toml $version"
+            exit 1
+          fi
+
+      # The rust-version from Cargo.toml (D65).
+      - name: Install Rust 1.90
+        run: |
+          rustup toolchain install 1.90 --profile minimal
+          rustup default 1.90
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - run: cargo test --locked
+      - run: cargo build --release --locked -p control-plane -p control-plane-cli
+
+      # Exactly the lockfile, and no install scripts of dependencies.
+      - name: Build the UI
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Pack
+        run: |
+          name="sona-plane-$GITHUB_REF_NAME-x86_64-linux"
+          mkdir -p "$name/bin" "$name/extension" "$name/images"
+          cp target/release/control-plane target/release/sapctl "$name/bin/"
+          cp -r ui/dist "$name/ui"
+          cp -r extension/src "$name/extension/src"
+          cp -r images/agent "$name/images/agent"
+          cp -r deploy "$name/deploy"
+          cp control-plane.example.toml README.md "$name/"
+          tar -czf "$name.tar.gz" --owner=0 --group=0 "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME"
+          --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME"
+          --generate-notes
+          "sona-plane-$GITHUB_REF_NAME-x86_64-linux.tar.gz"
+          "sona-plane-$GITHUB_REF_NAME-x86_64-linux.tar.gz.sha256"
