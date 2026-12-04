@@ -206,9 +206,12 @@
     }
   }
 
+  /** A touch keyboard has no Shift+Enter: there Enter breaks the line and Send sends. */
+  const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+
   /** Enter sends, Shift+Enter breaks the line; Enter that ends an IME composition does neither. */
   function onKey(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    if (touch || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     event.preventDefault();
     void send();
   }
@@ -392,6 +395,7 @@
             rows="3"
             aria-label="Message to {alias}"
             placeholder={starting ? `Start a thread with ${alias}…` : `Reply in this thread…`}
+            enterkeyhint={touch ? "enter" : "send"}
             bind:value={body}
             onkeydown={onKey}
           ></textarea>
@@ -411,7 +415,7 @@
               Attach
               <input type="file" multiple onchange={pick} />
             </label>
-            <span class="muted small">Enter sends · Shift+Enter for a new line</span>
+            {#if !touch}<span class="muted small">Enter sends · Shift+Enter for a new line</span>{/if}
             {#if error}<span class="error" role="alert">{error}</span>{/if}
             <button class="primary" disabled={sending || !body.trim()}>Send</button>
           </div>

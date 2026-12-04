@@ -112,7 +112,7 @@
             <span class="muted">{a.title}</span>
           </span>
           <span class="mono small" class:live={state === "running"} class:failed={state === "stuck"} class:muted={state === "idle" || state === "disabled"}>
-            {state}{#if a.run} {since(a.run.started_at, now)}{/if}
+            {a.run ? `${state} · ${since(a.run.started_at, now)}` : state}
           </span>
         </a>
       {:else}
