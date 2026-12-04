@@ -8,6 +8,7 @@ mod context;
 pub mod launcher;
 mod lines;
 mod models;
+mod proxy;
 pub mod rpc;
 mod run;
 mod runtime;

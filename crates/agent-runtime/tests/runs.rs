@@ -336,6 +336,8 @@ struct FakePi {
     specs: Mutex<Vec<RunSpec>>,
     /// Command lines received by every launched Pi, in order.
     received: Arc<Mutex<Vec<String>>>,
+    /// What Pi lists as its models, in place of the default.
+    catalog: Mutex<Option<String>>,
 }
 
 struct FakeProcess(Option<oneshot::Receiver<i32>>);
@@ -357,7 +359,8 @@ impl Launcher for FakePi {
         let listing = spec.args.iter().any(|a| a == "--no-session");
         self.specs.lock().unwrap().push(spec);
         if listing {
-            return Ok(list_models());
+            let catalog = self.catalog.lock().unwrap().clone();
+            return Ok(list_models(catalog.unwrap_or_else(|| CATALOG.to_owned())));
         }
         let script = self
             .scripts
@@ -435,8 +438,11 @@ impl Launcher for FakePi {
     }
 }
 
+/// Pi's models: ours, and one of a provider the configuration does not name.
+const CATALOG: &str = r#"[{"id":"fake-1","name":"Fake","provider":"fake","contextWindow":1000,"cost":{"input":1,"output":2},"api":"openai-completions","baseUrl":"http://provider.test/v1"},{"id":"llama","provider":"local","api":"openai-completions","baseUrl":"http://localhost:11434/v1"}]"#;
+
 /// A Pi asked only for its models (D104).
-fn list_models() -> Launched {
+fn list_models(catalog: String) -> Launched {
     let (stdin, pi_stdin) = tokio::io::duplex(4096);
     let (mut pi_stdout, stdout) = tokio::io::duplex(4096);
     let (exit, exited) = oneshot::channel();
@@ -444,8 +450,10 @@ fn list_models() -> Launched {
         let mut lines = BufReader::new(pi_stdin).lines();
         if let Ok(Some(line)) = lines.next_line().await {
             assert_eq!(line, r#"{"type":"get_available_models"}"#);
-            let answer = br#"{"type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"fake-1","name":"Fake","provider":"fake","contextWindow":1000,"cost":{"input":1,"output":2}},{"id":"llama","provider":"local"}]}}"#;
-            pi_stdout.write_all(answer).await.unwrap();
+            let answer = format!(
+                r#"{{"type":"response","command":"get_available_models","success":true,"data":{{"models":{catalog}}}}}"#
+            );
+            pi_stdout.write_all(answer.as_bytes()).await.unwrap();
             pi_stdout.write_all(b"\n").await.unwrap();
         }
         while let Ok(Some(_)) = lines.next_line().await {}
@@ -1306,4 +1314,134 @@ async fn only_enabled_skills_of_the_card_are_mounted_read_only() {
         .unwrap();
     assert_eq!(mount.host, PathBuf::from("/library/csv-export/v1"));
     assert!(mount.read_only);
+}
+
+/// A provider that answers with what reached it.
+async fn echo_provider() -> u16 {
+    use axum::http::{HeaderMap, Uri};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let echo = |uri: Uri, headers: HeaderMap, body: String| async move {
+        let header = |name: &str| headers.get(name).map(|v| v.to_str().unwrap().to_owned());
+        let seen = serde_json::json!({
+            "path": uri.to_string(),
+            "authorization": header("authorization"),
+            "x-api-key": header("x-api-key"),
+            "content-type": header("content-type"),
+            "body": body,
+        });
+        ([("content-type", "text/event-stream")], seen.to_string())
+    };
+    let app = axum::Router::new().route("/v1/{*rest}", axum::routing::post(echo));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    port
+}
+
+#[tokio::test]
+async fn a_run_reaches_only_its_model_and_the_key_is_added_on_the_way() {
+    use control_plane_common::runtime::{KeyHeader, ModelProxy, ModelRequest};
+    use futures_util::TryStreamExt;
+
+    let port = echo_provider().await;
+    let s = setup(vec![Script::UntilAbort]).await;
+    *s.pi.catalog.lock().unwrap() = Some(format!(
+        r#"[{{"id":"fake-1","provider":"fake","api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1"}},{{"id":"fake-2","provider":"fake","api":"openai-completions","baseUrl":"http://127.0.0.1:{port}/v1"}}]"#
+    ));
+    s.runtime.start().await.unwrap();
+    s.inbox.add(message("coder", None, CorrelationId::new()));
+    eventually("run started", || s.pi.specs.lock().unwrap().len() == 1).await;
+    let run = s.runtime.active_runs(&operator()).await.unwrap().remove(0);
+    let coder = Caller::Agent {
+        alias: alias_of("coder"),
+        run_id: run.run_id,
+        correlation_id: run.correlation_id,
+    };
+    let request = |model: &str, path: &str, key_header| ModelRequest {
+        provider: "fake".to_owned(),
+        model: model.to_owned(),
+        path: path.to_owned(),
+        key_header,
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: "{\"stream\":true}".into(),
+    };
+    let seen = |answer: control_plane_common::runtime::ModelResponse| async move {
+        assert_eq!(answer.status, 200);
+        let body: Vec<u8> = answer
+            .body
+            .map_ok(|chunk| chunk.to_vec())
+            .try_concat()
+            .await
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+    };
+
+    // The key goes where the token came, to the model's own address.
+    let answer = s
+        .runtime
+        .forward(
+            &coder,
+            request("fake-1", "chat/completions?x=1", KeyHeader::Bearer),
+        )
+        .await
+        .unwrap();
+    let echo = seen(answer).await;
+    assert_eq!(echo["path"], "/v1/chat/completions?x=1");
+    assert_eq!(echo["authorization"], "Bearer k");
+    assert_eq!(echo["x-api-key"], serde_json::Value::Null);
+    assert_eq!(echo["content-type"], "application/json");
+    assert_eq!(echo["body"], "{\"stream\":true}");
+    let answer = s
+        .runtime
+        .forward(&coder, request("fake-1", "messages", KeyHeader::XApiKey))
+        .await
+        .unwrap();
+    let echo = seen(answer).await;
+    assert_eq!(echo["x-api-key"], "k");
+    assert_eq!(echo["authorization"], serde_json::Value::Null);
+
+    // Another model of the same provider is not this Run's.
+    let other = s
+        .runtime
+        .forward(
+            &coder,
+            request("fake-2", "chat/completions", KeyHeader::Bearer),
+        )
+        .await;
+    assert!(matches!(&other, Err(Error::Forbidden(r)) if r.contains("runs on fake/fake-1")));
+    {
+        let events = s.journal.0.lock().unwrap();
+        let denied = events.iter().find(|e| e.action == "model_request").unwrap();
+        assert_eq!(denied.target.as_deref(), Some("fake/fake-2"));
+        assert_eq!(denied.actor, alias_of("coder"));
+    }
+    // Nor does a Run that ended, or the operator, reach a model.
+    let ended = Caller::Agent {
+        alias: alias_of("coder"),
+        run_id: RunId::new(),
+        correlation_id: run.correlation_id,
+    };
+    for caller in [ended, operator()] {
+        let refused = s
+            .runtime
+            .forward(
+                &caller,
+                request("fake-1", "chat/completions", KeyHeader::Bearer),
+            )
+            .await;
+        assert!(matches!(refused, Err(Error::Forbidden(_))), "{caller:?}");
+    }
+    // The path never leads off the provider.
+    let away = s
+        .runtime
+        .forward(
+            &coder,
+            request("fake-1", "../../elsewhere", KeyHeader::Bearer),
+        )
+        .await;
+    assert!(matches!(away, Err(Error::InvalidInput(_))));
+
+    s.runtime
+        .abort_agent(&operator(), &alias_of("coder"), "done")
+        .await
+        .unwrap();
 }

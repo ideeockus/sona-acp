@@ -6,7 +6,8 @@ use control_plane_common::broker::{Handoff, InboxStatus, StoppedChain, Thread};
 use control_plane_common::memory::{AgentMemory, MemoryRecord};
 use control_plane_common::registry::{Adapter, Adapters, Secret, Session};
 use control_plane_common::runtime::{
-    ActiveRun, ModelInfo, Price, RunFilter, RunRecord, TranscriptEntry,
+    ActiveRun, KeyHeader, ModelInfo, ModelRequest, ModelResponse, Price, RunFilter, RunRecord,
+    TranscriptEntry,
 };
 use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Schedules};
 use control_plane_common::skills::{
@@ -32,6 +33,36 @@ fn agent_caller() -> Caller {
         alias: alias("coder"),
         run_id: RunId::new(),
         correlation_id: CorrelationId::new(),
+    }
+}
+
+/// Keeps what reaches the key proxy and answers with a stream of two chunks.
+#[derive(Default)]
+struct Models {
+    requests: Mutex<Vec<(Caller, ModelRequest)>>,
+}
+
+#[async_trait]
+impl ModelProxy for Models {
+    async fn forward(&self, caller: &Caller, request: ModelRequest) -> Result<ModelResponse> {
+        if request.model == "other" {
+            return Err(Error::Forbidden("@coder runs on fake/fake-1".to_owned()));
+        }
+        self.requests
+            .lock()
+            .unwrap()
+            .push((caller.clone(), request));
+        let chunks = ["data: one\n\n", "data: two\n\n"].map(|c| Ok(axum::body::Bytes::from(c)));
+        Ok(ModelResponse {
+            status: 201,
+            headers: vec![
+                ("content-type".to_owned(), "text/event-stream".to_owned()),
+                ("x-request-id".to_owned(), "r1".to_owned()),
+                ("set-cookie".to_owned(), "provider=1".to_owned()),
+                ("content-length".to_owned(), "999".to_owned()),
+            ],
+            body: Box::pin(futures_util::stream::iter(chunks)),
+        })
     }
 }
 
@@ -375,6 +406,7 @@ struct Setup {
     broker: Arc<Broker>,
     log: Arc<Log>,
     journal: Arc<Journal>,
+    models: Arc<Models>,
 }
 
 /// Two files: a page and a picture, both readable by everyone.
@@ -607,6 +639,7 @@ fn setup() -> Setup {
         stopped: Mutex::default(),
     });
     let journal = Arc::new(Journal::default());
+    let models = Arc::new(Models::default());
     let app = router(Services {
         credentials: Arc::new(Tokens),
         adapters: Arc::new(NoAdapters),
@@ -614,6 +647,7 @@ fn setup() -> Setup {
         broker: broker.clone(),
         delivery,
         runs: Arc::new(Runs(log.clone())),
+        models: models.clone(),
         tasks: Arc::new(BrokenTasks),
         gateway: Arc::new(DenyBash),
         journal: journal.clone(),
@@ -628,6 +662,7 @@ fn setup() -> Setup {
         broker,
         log,
         journal,
+        models,
     }
 }
 
@@ -1473,4 +1508,107 @@ async fn links_change_by_one_call_of_the_operator() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A request to the key proxy, the way Pi's SDKs send it.
+async fn model_call(
+    app: &Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, String) {
+    let mut request = Request::builder().method(Method::POST).uri(uri);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(HttpBody::from("{\"stream\":true}")).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn model_requests_pass_through_with_the_token_where_the_key_goes() {
+    let s = setup();
+    let (status, headers, body) = model_call(
+        &s.app,
+        "/v1/llm/opencode-go/v1/messages?beta=true",
+        &[
+            ("x-api-key", AGENT),
+            ("x-sona-model", "glm-5.3"),
+            ("anthropic-version", "2023-06-01"),
+            ("content-type", "application/json"),
+            ("cookie", "sona_session=x"),
+            ("accept-encoding", "gzip"),
+        ],
+    )
+    .await;
+    // The answer comes back as it was, minus what belongs to the connection.
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body, "data: one\n\ndata: two\n\n");
+    assert_eq!(headers["content-type"], "text/event-stream");
+    assert_eq!(headers["x-request-id"], "r1");
+    assert!(headers.get("set-cookie").is_none());
+
+    let (caller, request) = s.models.requests.lock().unwrap().remove(0);
+    assert_eq!(caller.alias(), &alias("coder"));
+    assert_eq!(
+        (request.provider.as_str(), request.model.as_str()),
+        ("opencode-go", "glm-5.3")
+    );
+    assert_eq!(request.path, "v1/messages?beta=true");
+    assert_eq!(request.key_header, KeyHeader::XApiKey);
+    assert_eq!(request.body.as_ref(), b"{\"stream\":true}");
+    // The token, the cookie and our header stay here.
+    let names: Vec<&str> = request.headers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["anthropic-version", "content-type"]);
+
+    // OpenAI-compatible SDKs send it as a bearer token.
+    let (status, _, _) = model_call(
+        &s.app,
+        "/v1/llm/opencode-go/chat/completions",
+        &[
+            ("authorization", &format!("Bearer {AGENT}")),
+            ("x-sona-model", "glm-5.3"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, request) = s.models.requests.lock().unwrap().remove(0);
+    assert_eq!(request.key_header, KeyHeader::Bearer);
+    assert_eq!(request.path, "chat/completions");
+}
+
+#[tokio::test]
+async fn model_requests_need_a_token_and_the_model_header() {
+    let s = setup();
+    let uri = "/v1/llm/opencode-go/chat/completions";
+    let (status, _, _) = model_call(&s.app, uri, &[("x-sona-model", "glm-5.3")]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = model_call(
+        &s.app,
+        uri,
+        &[
+            ("x-api-key", "sona_plane_rt_forged"),
+            ("x-sona-model", "glm-5.3"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, body) = model_call(&s.app, uri, &[("x-api-key", AGENT)]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("x-sona-model"), "{body}");
+    // The proxy's refusal reaches Pi as it is.
+    let (status, _, _) = model_call(
+        &s.app,
+        uri,
+        &[("x-api-key", AGENT), ("x-sona-model", "other")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(s.models.requests.lock().unwrap().is_empty());
 }

@@ -138,7 +138,8 @@ fn available_models_keep_what_the_picker_shows() {
     let reply = parse(
         r#"{"type":"response","command":"get_available_models","success":true,"data":{"models":[
             {"id":"glm-5.3","name":"GLM 5.3","provider":"opencode-go","contextWindow":1000000,
-             "cost":{"input":0.6,"output":2.2,"cacheRead":0.1},"reasoning":true},
+             "cost":{"input":0.6,"output":2.2,"cacheRead":0.1},"reasoning":true,
+             "api":"openai-completions","baseUrl":"https://opencode.ai/zen/go/v1"},
             {"id":"fake-1","provider":"fake"}]}}"#,
     );
     let Event::Response {
@@ -148,6 +149,7 @@ fn available_models_keep_what_the_picker_shows() {
         panic!("{reply:?}");
     };
     let models = available_models(data).unwrap();
+    let (models, upstreams): (Vec<_>, Vec<_>) = models.into_iter().unzip();
     assert_eq!(models[0].provider, "opencode-go");
     assert_eq!(models[0].name, "GLM 5.3");
     assert_eq!(models[0].context_window, 1_000_000);
@@ -155,6 +157,14 @@ fn available_models_keep_what_the_picker_shows() {
     // Pi's own providers carry no name or price for a custom model.
     assert_eq!(models[1].name, "fake-1");
     assert_eq!(models[1].price.input, 0.0);
+    // Where the key proxy sends the model's requests (D127).
+    assert_eq!(
+        upstreams[0],
+        Upstream {
+            api: "openai-completions".to_owned(),
+            base_url: "https://opencode.ai/zen/go/v1".to_owned(),
+        }
+    );
 }
 
 #[tokio::test]

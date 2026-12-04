@@ -3,7 +3,7 @@
 use crate::context::{notification, run_context};
 use crate::launcher::{Mount, RunSpec};
 use crate::rpc::{Command, CommandWriter, Event, EventReader};
-use crate::runtime::Inner;
+use crate::runtime::{Active, Inner};
 use control_plane_common::broker::{InboxBatch, Message};
 use control_plane_common::journal::{Component, Event as JournalEvent, Outcome};
 use control_plane_common::layout::{EXTENSION_DIR, PI_DIR, SESSIONS_DIR, SKILLS_DIR, WORKDIR};
@@ -120,7 +120,14 @@ impl Inner {
             correlation_id,
             started_at: Timestamp::now(),
         };
-        self.active().insert(agent.clone(), (active, stop.clone()));
+        self.active().insert(
+            agent.clone(),
+            Active {
+                run: active,
+                stop: stop.clone(),
+                model: run.card.model.clone(),
+            },
+        );
         let outcome = match self.admit(&run).await {
             Ok(true) => self.issue_and_drive(&run, wake, &stop).await.map(Some),
             Ok(false) => Ok(None),

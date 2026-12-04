@@ -4,6 +4,7 @@
 //! explicitly (D11). The components decide what the caller may do.
 
 mod extract;
+mod llm;
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -27,7 +28,9 @@ use control_plane_common::registry::{
     Adapter, Adapters, Agent, AgentCard, AgentRegistry, AgentVersion, Credentials, LinkEdit,
     ModelRef,
 };
-use control_plane_common::runtime::{ModelInfo, RunControl, RunFilter, RunRecord, TranscriptEntry};
+use control_plane_common::runtime::{
+    ModelInfo, ModelProxy, RunControl, RunFilter, RunRecord, TranscriptEntry,
+};
 use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Schedules};
 use control_plane_common::skills::{
     GitSkill, ProposedFile, Skill, SkillDetail, SkillEnable, SkillLibrary,
@@ -51,6 +54,7 @@ pub struct Services {
     pub broker: Arc<dyn MessageBroker>,
     pub delivery: Arc<dyn DeliveryControl>,
     pub runs: Arc<dyn RunControl>,
+    pub models: Arc<dyn ModelProxy>,
     pub tasks: Arc<dyn TaskManager>,
     pub gateway: Arc<dyn ToolGateway>,
     pub journal: Arc<dyn JournalReader>,
@@ -145,6 +149,11 @@ pub fn router(services: Services) -> Router {
             get(get_schedule)
                 .patch(update_schedule)
                 .delete(delete_schedule),
+        )
+        // Pi sends the whole conversation with every step, images included.
+        .route(
+            "/v1/llm/{provider}/{*path}",
+            post(llm::forward).layer(DefaultBodyLimit::max(llm::MAX_REQUEST_BYTES)),
         )
         .with_state(Arc::new(services))
 }

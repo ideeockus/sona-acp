@@ -13,6 +13,7 @@ description = "Sona Agents Plane: a control plane for long-lived agents on Pi."
 [workspace.dependencies]
 async-trait = "0.1"
 axum = "0.8"
+bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 control-plane-agent-journal = { path = "crates/agent-journal" }
 control-plane-agent-memory = { path = "crates/agent-memory" }
@@ -32,6 +33,8 @@ croner = { version = "4.0.3", default-features = false, features = ["jiff"] }
 dom_smoothie = "0.19"
 encoding_rs = "0.8"
 flate2 = "1"
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false }
 htmd = "0.5"
 http-body-util = "0.1"
 jiff = { version = "0.2", features = ["serde"] }

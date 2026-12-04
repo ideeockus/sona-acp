@@ -5,7 +5,7 @@
 //! when it has a key for it, and this Pi calls no model (D127).
 
 use crate::launcher::{Mount, RunSpec};
-use crate::rpc::{self, Command, CommandWriter, Event, EventReader};
+use crate::rpc::{self, Command, CommandWriter, Event, EventReader, Upstream};
 use crate::runtime::Inner;
 use control_plane_common::layout::PI_DIR;
 use control_plane_common::runtime::ModelInfo;
@@ -19,8 +19,34 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 /// What this Pi gets in place of each key.
 const STAND_IN_KEY: &str = "sona-plane-no-key";
 
+/// The APIs the key proxy carries: each takes its key in a header (D127).
+const PROXIED_APIS: [&str; 3] = [
+    "anthropic-messages",
+    "openai-completions",
+    "openai-responses",
+];
+
+/// Pi's models of our providers, each with where its requests go.
+#[derive(Debug, Default)]
+pub(crate) struct Catalog {
+    models: Vec<(ModelInfo, Upstream)>,
+}
+
+impl Catalog {
+    pub(crate) fn models(&self) -> Vec<ModelInfo> {
+        self.models.iter().map(|(info, _)| info.clone()).collect()
+    }
+
+    pub(crate) fn upstream(&self, provider: &str, id: &str) -> Option<&Upstream> {
+        self.models
+            .iter()
+            .find(|(info, _)| info.provider == provider && info.id == id)
+            .map(|(_, upstream)| upstream)
+    }
+}
+
 impl Inner {
-    pub(crate) async fn read_models(&self) -> Result<Vec<ModelInfo>> {
+    pub(crate) async fn read_models(&self) -> Result<Catalog> {
         // Pi writes its auth and model stores here; nothing in it outlives the answer.
         let pi_dir = self
             .config
@@ -31,16 +57,28 @@ impl Inner {
         let models = self.ask_pi(&pi_dir).await;
         let _ = tokio::fs::remove_dir_all(&pi_dir).await;
         // Pi may know more providers without a key, local ones say: only ours count.
-        let ours = |m: &ModelInfo| {
+        let ours = |(m, _): &(ModelInfo, Upstream)| {
             self.config
                 .providers
                 .iter()
                 .any(|p| p.provider == m.provider)
         };
-        Ok(models?.into_iter().filter(ours).collect())
+        let (models, other_api): (Vec<_>, Vec<_>) = models?
+            .into_iter()
+            .filter(ours)
+            .partition(|(_, upstream)| PROXIED_APIS.contains(&upstream.api.as_str()));
+        for (model, upstream) in other_api {
+            tracing::warn!(
+                provider = model.provider,
+                model = model.id,
+                api = upstream.api,
+                "model left out: the key proxy does not carry its API"
+            );
+        }
+        Ok(Catalog { models })
     }
 
-    async fn ask_pi(&self, pi_dir: &Path) -> Result<Vec<ModelInfo>> {
+    async fn ask_pi(&self, pi_dir: &Path) -> Result<Vec<(ModelInfo, Upstream)>> {
         let spec = RunSpec {
             name: format!("sona-models-{}", RunId::new()),
             args: ["--mode", "rpc", "--no-session"]
@@ -89,7 +127,7 @@ impl Inner {
 
 async fn answer<R: tokio::io::AsyncRead + Unpin>(
     events: &mut EventReader<R>,
-) -> Result<Vec<ModelInfo>> {
+) -> Result<Vec<(ModelInfo, Upstream)>> {
     loop {
         match events.next().await? {
             Some(Event::Response {

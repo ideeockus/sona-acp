@@ -147,3 +147,60 @@ pub trait RunControl: Send + Sync {
     /// from Pi once and kept: keys and providers change only with a restart. Operator only.
     async fn models(&self, caller: &Caller) -> Result<Vec<ModelInfo>>;
 }
+
+/// The header that names the model in a request to the key proxy. Each Run's
+/// `models.json` sets it on the agent's model (D127).
+pub const MODEL_HEADER: &str = "x-sona-model";
+
+/// A request of Pi to its model provider, on its way through the key proxy (D127).
+#[derive(Debug)]
+pub struct ModelRequest {
+    /// From the path: `/v1/llm/<provider>/…`.
+    pub provider: String,
+    /// From [`MODEL_HEADER`].
+    pub model: String,
+    /// What follows the provider in the path, with the query: the provider's base URL
+    /// gets it appended.
+    pub path: String,
+    /// The header the Run token came in: the key goes in the same one.
+    pub key_header: KeyHeader,
+    /// The request's headers to pass on: no credential, nothing of the connection.
+    pub headers: Vec<(String, String)>,
+    pub body: bytes::Bytes,
+}
+
+/// Where an API wants its key: OpenAI-compatible ones in `Authorization: Bearer`,
+/// Anthropic's in `x-api-key`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyHeader {
+    Bearer,
+    XApiKey,
+}
+
+/// The provider's answer, passed back as it comes: its status, headers and a body
+/// that streams.
+pub struct ModelResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: ByteStream,
+}
+
+impl std::fmt::Debug for ModelResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
+}
+
+pub type ByteStream =
+    std::pin::Pin<Box<dyn futures_core::Stream<Item = std::io::Result<bytes::Bytes>> + Send>>;
+
+/// The key proxy (D127): a Run reaches its model only through it, and only the
+/// model of its agent's card.
+#[async_trait]
+pub trait ModelProxy: Send + Sync {
+    /// The agent of an active Run only. A refusal goes to Journal.
+    async fn forward(&self, caller: &Caller, request: ModelRequest) -> Result<ModelResponse>;
+}

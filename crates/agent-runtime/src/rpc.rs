@@ -115,8 +115,16 @@ impl EndedMessage {
     }
 }
 
+/// Where Pi sends a model's requests, and in which API.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    /// As Pi names it: `anthropic-messages`, `openai-completions`, …
+    pub api: String,
+    pub base_url: String,
+}
+
 /// The answer to `get_available_models`: `{"models": [Model]}`.
-pub fn available_models(data: serde_json::Value) -> Result<Vec<ModelInfo>> {
+pub fn available_models(data: serde_json::Value) -> Result<Vec<(ModelInfo, Upstream)>> {
     #[derive(Deserialize)]
     struct Available {
         models: Vec<PiModel>,
@@ -132,6 +140,10 @@ pub fn available_models(data: serde_json::Value) -> Result<Vec<ModelInfo>> {
         context_window: u64,
         #[serde(default)]
         cost: Option<PiPrice>,
+        #[serde(default)]
+        api: String,
+        #[serde(default)]
+        base_url: String,
     }
     #[derive(Deserialize)]
     struct PiPrice {
@@ -145,19 +157,26 @@ pub fn available_models(data: serde_json::Value) -> Result<Vec<ModelInfo>> {
     Ok(available
         .models
         .into_iter()
-        .map(|m| ModelInfo {
-            name: if m.name.is_empty() {
-                m.id.clone()
-            } else {
-                m.name
-            },
-            provider: m.provider,
-            id: m.id,
-            context_window: m.context_window,
-            price: m.cost.map_or_else(Price::default, |c| Price {
-                input: c.input,
-                output: c.output,
-            }),
+        .map(|m| {
+            let upstream = Upstream {
+                api: m.api,
+                base_url: m.base_url,
+            };
+            let info = ModelInfo {
+                name: if m.name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.name
+                },
+                provider: m.provider,
+                id: m.id,
+                context_window: m.context_window,
+                price: m.cost.map_or_else(Price::default, |c| Price {
+                    input: c.input,
+                    output: c.output,
+                }),
+            };
+            (info, upstream)
         })
         .collect())
 }

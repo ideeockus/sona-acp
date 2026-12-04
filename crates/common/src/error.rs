@@ -22,6 +22,9 @@ pub enum Error {
     Conflict(String),
     #[error("internal error: {0}")]
     Internal(String),
+    /// A service beyond the control plane did not answer, such as a model provider.
+    #[error("unavailable: {0}")]
+    Unavailable(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

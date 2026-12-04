@@ -101,6 +101,7 @@ impl IntoResponse for ApiError {
             Error::InvalidInput(_) => StatusCode::BAD_REQUEST,
             Error::Conflict(_) => StatusCode::CONFLICT,
             Error::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Error::Unavailable(_) => StatusCode::BAD_GATEWAY,
         };
         let error = match self.0 {
             // Internal details may name files or queries: they go to the log only.

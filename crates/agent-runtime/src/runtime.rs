@@ -1,13 +1,14 @@
 //! Following Broker's notifications and serving agents one Run at a time (D12, D30, D86).
 
 use crate::launcher::Launcher;
+use crate::models::Catalog;
 use crate::run::Stop;
 use crate::store::RunStore;
 use crate::transcript;
 use async_trait::async_trait;
 use control_plane_common::broker::{InboxDelivery, Notifications};
 use control_plane_common::journal::{Component, Event, JournalWriter, Outcome};
-use control_plane_common::registry::{AgentDirectory, Credentials, Secret};
+use control_plane_common::registry::{AgentDirectory, Credentials, ModelRef, Secret};
 use control_plane_common::runtime::{
     ActiveRun, ModelInfo, RunControl, RunFilter, RunRecord, TranscriptEntry,
 };
@@ -79,7 +80,16 @@ impl Default for Limits {
 }
 
 pub struct Runtime {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
+}
+
+/// A Run in progress, as Runtime keeps it.
+pub(crate) struct Active {
+    pub(crate) run: ActiveRun,
+    /// The signal to abort it (D27).
+    pub(crate) stop: Arc<Stop>,
+    /// The model of the card it runs, the one it may reach (D127).
+    pub(crate) model: ModelRef,
 }
 
 pub(crate) struct Inner {
@@ -93,10 +103,12 @@ pub(crate) struct Inner {
     pub(crate) runs: RunStore,
     /// Agents being served, each with the signal that new mail arrived.
     serving: Mutex<HashMap<Alias, Arc<Notify>>>,
-    /// Runs in progress by agent, each with the signal to abort it (D27).
-    active: Mutex<HashMap<Alias, (ActiveRun, Arc<Stop>)>>,
+    /// Runs in progress by agent.
+    active: Mutex<HashMap<Alias, Active>>,
     /// Pi's models, once read (D104). Held across the read, so one Pi answers for all.
-    models: tokio::sync::Mutex<Option<Vec<ModelInfo>>>,
+    models: tokio::sync::Mutex<Option<Arc<Catalog>>>,
+    /// Carries Runs' requests to their model providers (D127).
+    pub(crate) http: reqwest::Client,
 }
 
 /// What Runtime works with: the components it calls and where Pi runs.
@@ -143,6 +155,7 @@ impl Runtime {
                 serving: Mutex::new(HashMap::new()),
                 active: Mutex::new(HashMap::new()),
                 models: tokio::sync::Mutex::new(None),
+                http: crate::proxy::client()?,
             }),
         })
     }
@@ -261,7 +274,18 @@ impl Inner {
         self.serving.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn active(&self) -> MutexGuard<'_, HashMap<Alias, (ActiveRun, Arc<Stop>)>> {
+    /// Pi's models, read once. A failure is not kept: the next call asks Pi again.
+    pub(crate) async fn catalog(&self) -> Result<Arc<Catalog>> {
+        let mut models = self.models.lock().await;
+        if let Some(catalog) = &*models {
+            return Ok(catalog.clone());
+        }
+        let catalog = Arc::new(self.read_models().await?);
+        *models = Some(catalog.clone());
+        Ok(catalog)
+    }
+
+    pub(crate) fn active(&self) -> MutexGuard<'_, HashMap<Alias, Active>> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -274,7 +298,7 @@ impl RunControl for Runtime {
             .inner
             .active()
             .values()
-            .map(|(run, _)| run.clone())
+            .map(|active| active.run.clone())
             .collect();
         runs.sort_by(|a, b| a.agent.as_str().cmp(b.agent.as_str()));
         Ok(runs)
@@ -282,9 +306,9 @@ impl RunControl for Runtime {
 
     async fn abort_chain(&self, caller: &Caller, chain: CorrelationId) -> Result<()> {
         caller.require_operator()?;
-        for (run, stop) in self.inner.active().values() {
-            if run.correlation_id == chain {
-                stop.signal("the chain was stopped");
+        for active in self.inner.active().values() {
+            if active.run.correlation_id == chain {
+                active.stop.signal("the chain was stopped");
             }
         }
         Ok(())
@@ -292,8 +316,8 @@ impl RunControl for Runtime {
 
     async fn abort_agent(&self, caller: &Caller, agent: &Alias, reason: &str) -> Result<()> {
         caller.require_operator()?;
-        if let Some((_, stop)) = self.inner.active().get(agent) {
-            stop.signal(reason);
+        if let Some(active) = self.inner.active().get(agent) {
+            active.stop.signal(reason);
         }
         Ok(())
     }
@@ -318,13 +342,6 @@ impl RunControl for Runtime {
 
     async fn models(&self, caller: &Caller) -> Result<Vec<ModelInfo>> {
         caller.require_operator()?;
-        let mut models = self.inner.models.lock().await;
-        if let Some(models) = &*models {
-            return Ok(models.clone());
-        }
-        // A failure is not kept: the next request asks Pi again.
-        let read = self.inner.read_models().await?;
-        *models = Some(read.clone());
-        Ok(read)
+        Ok(self.inner.catalog().await?.models())
     }
 }
