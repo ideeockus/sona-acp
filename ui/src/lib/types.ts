@@ -263,17 +263,22 @@ export interface Task {
   result: { text: string; links: string[] } | null;
   /** The chain it was created in; null when the operator created it (D122). */
   correlation_id: string | null;
+  /** Earlier tasks it builds on: those on it may read them (D131). */
+  related: string[];
 }
 
 export type Change =
   | { kind: "created" }
   | { kind: "status"; from: TaskStatus; to: TaskStatus }
   | { kind: "result"; result: { text: string; links: string[] } }
-  | { kind: "note"; text: string };
+  | { kind: "note"; text: string }
+  | { kind: "related"; task: string };
 
 export interface TaskView {
   task: Task;
   history: { at: Time; who: Alias; change: Change }[];
+  /** The task the caller reads it through, if not as a participant (D131). */
+  via?: string;
 }
 
 export interface JournalEntry {

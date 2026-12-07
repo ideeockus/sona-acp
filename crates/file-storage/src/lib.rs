@@ -82,15 +82,28 @@ impl SqliteFileStorage {
         // Task Manager knows who takes part now: a member added later reads the files,
         // one removed no longer does.
         match info.task_id {
-            Some(task) if self.takes_part(caller, task).await? => Ok(info),
+            Some(task) if self.reads_task(caller, task).await? => Ok(info),
             _ => Err(missing()),
         }
     }
 
+    /// Whoever reads the task reads its files, a link included (D131).
+    async fn reads_task(&self, caller: &Caller, task: TaskId) -> Result<bool> {
+        Ok(self.task_access(caller, task).await?.is_some())
+    }
+
+    /// Only the task's participants and the operator put files in its space: reading it
+    /// through a link is not taking part (D131).
     async fn takes_part(&self, caller: &Caller, task: TaskId) -> Result<bool> {
+        Ok(self.task_access(caller, task).await? == Some(None))
+    }
+
+    /// None when the caller does not read the task; otherwise the task it reads it
+    /// through, if not as a participant.
+    async fn task_access(&self, caller: &Caller, task: TaskId) -> Result<Option<Option<TaskId>>> {
         match self.tasks.get_task(caller, task).await {
-            Ok(_) => Ok(true),
-            Err(Error::Forbidden(_) | Error::NotFound(_)) => Ok(false),
+            Ok(view) => Ok(Some(view.via)),
+            Err(Error::Forbidden(_) | Error::NotFound(_)) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -184,7 +197,7 @@ impl FileStorage for SqliteFileStorage {
     async fn list(&self, caller: &Caller, task: Option<TaskId>) -> Result<Vec<FileInfo>> {
         let rows: Vec<Row> = match task {
             Some(task) => {
-                if !self.takes_part(caller, task).await? {
+                if !self.reads_task(caller, task).await? {
                     return Err(Error::NotFound(format!("task {task}")));
                 }
                 sqlx::query_as(&format!(

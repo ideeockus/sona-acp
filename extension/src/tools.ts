@@ -86,12 +86,19 @@ const taskCreate = defineTool({
   name: "task_create",
   label: "Create task",
   description:
-    "Create a task. Its assignee is the one responsible for moving it on. Whoever you write to with its task_id takes part in it and can read it.",
+    "Create a task. Its assignee is the one responsible for moving it on. Whoever you write to with its task_id takes part in it and can read it. " +
+    "More work on a task that is done is not a new task: reopen it with task_update, so its assignee goes on with what it already knows.",
   parameters: Type.Object({
     title: Type.String(),
     context: Type.String({ description: "What has to be done and why. Markdown: short paragraphs and lists read best" }),
     assignee: Type.Optional(Alias("Alias of the responsible agent")),
     parent_id: Type.Optional(Id("The task this one is part of")),
+    related: Type.Optional(
+      Type.Array(Id("Task id"), {
+        description:
+          "Earlier tasks this one builds on. Those on it may read them and their files, so point to a result instead of retelling it",
+      }),
+    ),
   }),
   async execute(_id, p) {
     const task = {
@@ -100,6 +107,7 @@ const taskCreate = defineTool({
       parent_id: p.parent_id ?? null,
       assignee: p.assignee ? alias(p.assignee) : null,
       deadline: null,
+      related: p.related ?? [],
     };
     return reply(await call("POST", "/v1/tasks", task));
   },
@@ -108,7 +116,8 @@ const taskCreate = defineTool({
 const taskGet = defineTool({
   name: "task_get",
   label: "Get task",
-  description: "Get a task with its history.",
+  description:
+    "Get a task with its history. A task linked from one you take part in comes with `via`, the task that links it: you may read it and its files, not change them.",
   parameters: Type.Object({ id: Id("Task id") }),
   async execute(_id, p) {
     return reply(await call("GET", `/v1/tasks/${encodeURIComponent(p.id)}`));
@@ -118,7 +127,10 @@ const taskGet = defineTool({
 const taskUpdate = defineTool({
   name: "task_update",
   label: "Update task",
-  description: "Change a task's status, set its result or add a note. Closed tasks cannot change.",
+  description:
+    "Change a task's status, set its result, add a note or link related tasks. " +
+    "A closed task changes only by its creator reopening it: give it a status that is not closed and a note on what is left, " +
+    "then write to the assignee under its task_id. The assignee goes on in the session it did the task in and remembers it.",
   parameters: Type.Object({
     id: Id("Task id"),
     status: Type.Optional(Status),
@@ -129,12 +141,14 @@ const taskUpdate = defineTool({
       }),
     ),
     note: Type.Optional(Type.String()),
+    related: Type.Optional(Type.Array(Id("Task id"), { description: "Tasks to link to this one besides those linked" })),
   }),
   async execute(_id, p) {
     const update = {
       status: p.status ?? null,
       result: p.result ? { text: p.result.text, links: p.result.links ?? [] } : null,
       note: p.note ?? null,
+      related: p.related ?? [],
     };
     return reply(await call("PATCH", `/v1/tasks/${encodeURIComponent(p.id)}`, update));
   },
@@ -200,7 +214,7 @@ const fileList = defineTool({
   label: "List files",
   description:
     "The files you may read, newest first: yours and those attached to messages to you, or with task_id the files of that task.",
-  parameters: Type.Object({ task_id: Type.Optional(Id("A task you take part in")) }),
+  parameters: Type.Object({ task_id: Type.Optional(Id("A task you take part in or read through a link")) }),
   async execute(_id, p) {
     return reply(await call("GET", p.task_id ? `/v1/files?task=${encodeURIComponent(p.task_id)}` : "/v1/files"));
   },

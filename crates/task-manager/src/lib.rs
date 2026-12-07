@@ -16,8 +16,11 @@ use std::sync::Arc;
 /// The newest tasks a listing returns.
 const LIST_LIMIT: i64 = 200;
 
+/// The most tasks one task links to (D131).
+const MAX_RELATED: usize = 20;
+
 const COLUMNS: &str = "id, title, context, status, creator, created_at, parent_id, assignee, \
-                       participants, deadline, result, correlation_id";
+                       participants, deadline, result, correlation_id, related";
 
 pub struct SqliteTaskManager {
     pool: SqlitePool,
@@ -76,6 +79,61 @@ impl SqliteTaskManager {
             // The same answer as for a missing task: others do not learn it exists.
             _ => Err(Error::NotFound(format!("task {id}"))),
         }
+    }
+
+    /// The task, if `caller` may read it: as a participant, or through a task it takes
+    /// part in that links to this one (D131). The second answer is that task.
+    async fn readable_task(&self, caller: &Caller, id: TaskId) -> Result<(Task, Option<TaskId>)> {
+        let task = self.task(id).await?;
+        let Caller::Agent { alias, .. } = caller else {
+            return self.visible_task(caller, id).await.map(|task| (task, None));
+        };
+        if task.is_participant(alias) {
+            return Ok((task, None));
+        }
+        let linking: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM tasks
+             WHERE EXISTS (SELECT 1 FROM json_each(tasks.related) WHERE value = ?)"
+        ))
+        .bind(id.to_string())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        for row in linking {
+            let from = row.into_task()?;
+            if from.is_participant(alias) {
+                return Ok((task, Some(from.id)));
+            }
+        }
+        Err(Error::NotFound(format!("task {id}")))
+    }
+
+    /// Links from `task` may go only to other tasks the caller can read itself: a link
+    /// lends the participants no more than the caller could pass on as text.
+    async fn check_related(
+        &self,
+        caller: &Caller,
+        task: Option<TaskId>,
+        linked: &[TaskId],
+        adding: &[TaskId],
+    ) -> Result<()> {
+        if linked.len() + adding.len() > MAX_RELATED {
+            return Err(Error::InvalidInput(format!(
+                "a task links to at most {MAX_RELATED} tasks"
+            )));
+        }
+        for (i, id) in adding.iter().enumerate() {
+            if Some(*id) == task {
+                return Err(Error::InvalidInput(
+                    "a task does not link to itself".to_owned(),
+                ));
+            }
+            if linked.contains(id) || adding[..i].contains(id) {
+                return Err(Error::InvalidInput(format!("task {id} is linked already")));
+            }
+            self.readable_task(caller, *id).await?;
+        }
+        Ok(())
     }
 
     /// A Run token must not leave its agent (D24). A refusal is recorded in Agent Journal.
@@ -150,6 +208,7 @@ impl TaskManager for SqliteTaskManager {
         if let Some(agent) = &new.assignee {
             self.directory.agent(agent).await?;
         }
+        self.check_related(caller, None, &[], &new.related).await?;
 
         let task = Task {
             id: TaskId::new(),
@@ -167,11 +226,12 @@ impl TaskManager for SqliteTaskManager {
                 Caller::Agent { correlation_id, .. } => Some(*correlation_id),
                 _ => None,
             },
+            related: new.related,
         };
 
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
         sqlx::query(&format!(
-            "INSERT INTO tasks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)"
+            "INSERT INTO tasks ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)"
         ))
         .bind(task.id.to_string())
         .bind(&task.title)
@@ -184,16 +244,26 @@ impl TaskManager for SqliteTaskManager {
         .bind(to_json(&task.participants)?)
         .bind(task.deadline.map(Timestamp::as_unix_millis))
         .bind(task.correlation_id.map(|c| c.to_string()))
+        .bind(to_json(&task.related)?)
         .execute(&mut *tx)
         .await
         .map_err(Error::internal)?;
         record(&mut *tx, task.id, &task.creator, &Change::Created).await?;
+        for linked in &task.related {
+            record(
+                &mut *tx,
+                task.id,
+                &task.creator,
+                &Change::Related { task: *linked },
+            )
+            .await?;
+        }
         tx.commit().await.map_err(Error::internal)?;
         Ok(task)
     }
 
     async fn get_task(&self, caller: &Caller, id: TaskId) -> Result<TaskView> {
-        let task = self.visible_task(caller, id).await?;
+        let (task, via) = self.readable_task(caller, id).await?;
         let rows: Vec<(i64, String, String)> =
             sqlx::query_as("SELECT at, who, change FROM history WHERE task_id = ? ORDER BY seq")
                 .bind(id.to_string())
@@ -210,13 +280,25 @@ impl TaskManager for SqliteTaskManager {
                 })
             })
             .collect::<Result<_>>()?;
-        Ok(TaskView { task, history })
+        Ok(TaskView { task, history, via })
     }
 
     async fn update_task(&self, caller: &Caller, id: TaskId, update: TaskUpdate) -> Result<Task> {
         let mut task = self.visible_task(caller, id).await?;
-        if task.status.is_closed() {
-            return Err(Error::InvalidInput(format!("task {id} is closed")));
+        let may_close =
+            matches!(caller, Caller::Operator { .. }) || caller.alias() == &task.creator;
+        // A closed task changes only by being reopened, and only by those who close it:
+        // the assignee then goes on in the session it did the task in (D131).
+        let reopening = update.status.is_some_and(|to| !to.is_closed());
+        if task.status.is_closed() && !reopening {
+            return Err(Error::InvalidInput(format!(
+                "task {id} is closed: its creator or the operator may reopen it"
+            )));
+        }
+        if task.status.is_closed() && !may_close {
+            return Err(Error::Forbidden(
+                "only the creator or the operator reopens a task".to_owned(),
+            ));
         }
         let mut changes = Vec::new();
 
@@ -224,8 +306,6 @@ impl TaskManager for SqliteTaskManager {
             if to == task.status {
                 return Err(Error::InvalidInput(format!("task {id} is already {to:?}")));
             }
-            let may_close =
-                matches!(caller, Caller::Operator { .. }) || caller.alias() == &task.creator;
             if to.is_closed() && !may_close {
                 return Err(Error::Forbidden(
                     "only the creator or the operator closes a task".to_owned(),
@@ -248,30 +328,38 @@ impl TaskManager for SqliteTaskManager {
                 .await?;
             changes.push(Change::Note { text });
         }
+        self.check_related(caller, Some(id), &task.related, &update.related)
+            .await?;
+        changes.extend(update.related.iter().map(|&task| Change::Related { task }));
         if changes.is_empty() {
             return Err(Error::InvalidInput("empty update".to_owned()));
         }
 
-        let previous = task.status;
+        let previous = (task.status, to_json(&task.related)?);
         for change in &changes {
             match change {
                 Change::Status { to, .. } => task.status = *to,
                 Change::Result { result } => task.result = Some(result.clone()),
+                Change::Related { task: linked } => task.related.push(*linked),
                 Change::Created | Change::Note { .. } => {}
             }
         }
 
         let mut tx = self.pool.begin().await.map_err(Error::internal)?;
-        // Guarded by the status read above, so a concurrent close is not overwritten.
-        let updated =
-            sqlx::query("UPDATE tasks SET status = ?, result = ? WHERE id = ? AND status = ?")
-                .bind(to_json_str(&task.status)?)
-                .bind(task.result.as_ref().map(to_json).transpose()?)
-                .bind(id.to_string())
-                .bind(to_json_str(&previous)?)
-                .execute(&mut *tx)
-                .await
-                .map_err(Error::internal)?;
+        // Guarded by what was read above, so a concurrent close or link is not overwritten.
+        let updated = sqlx::query(
+            "UPDATE tasks SET status = ?, result = ?, related = ?
+                 WHERE id = ? AND status = ? AND related = ?",
+        )
+        .bind(to_json_str(&task.status)?)
+        .bind(task.result.as_ref().map(to_json).transpose()?)
+        .bind(to_json(&task.related)?)
+        .bind(id.to_string())
+        .bind(to_json_str(&previous.0)?)
+        .bind(&previous.1)
+        .execute(&mut *tx)
+        .await
+        .map_err(Error::internal)?;
         if updated.rows_affected() == 0 {
             return Err(Error::Conflict(format!(
                 "task {id} changed meanwhile: read it again"
@@ -326,6 +414,7 @@ struct Row {
     deadline: Option<i64>,
     result: Option<String>,
     correlation_id: Option<String>,
+    related: String,
 }
 
 impl Row {
@@ -347,6 +436,7 @@ impl Row {
                 .as_deref()
                 .map(parse_stored)
                 .transpose()?,
+            related: from_json(&self.related)?,
         })
     }
 }

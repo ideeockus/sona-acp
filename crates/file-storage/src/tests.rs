@@ -25,7 +25,7 @@ impl ObjectStore for Memory {
     }
 }
 
-/// One task, `TASK`, with @coder and @manager on it.
+/// One task, `TASK`, with @coder and @manager on it; @reader reads it through a link.
 struct OneTask;
 
 const TASK: &str = "01a22200-0000-7000-8000-000000000001";
@@ -40,7 +40,8 @@ impl TaskManager for OneTask {
             return Err(Error::NotFound(format!("task {id}")));
         }
         let on_it = ["coder", "manager"].contains(&caller.alias().as_str());
-        if !on_it && !matches!(caller, Caller::Operator { .. }) {
+        let via = (caller.alias().as_str() == "reader").then(TaskId::new);
+        if !on_it && via.is_none() && !matches!(caller, Caller::Operator { .. }) {
             return Err(Error::Forbidden(format!("{} is not on it", caller.alias())));
         }
         Ok(TaskView {
@@ -57,8 +58,10 @@ impl TaskManager for OneTask {
                 deadline: None,
                 result: None,
                 correlation_id: None,
+                related: Vec::new(),
             },
             history: Vec::new(),
+            via,
         })
     }
     async fn update_task(&self, _: &Caller, _: TaskId, _: TaskUpdate) -> Result<Task> {
@@ -311,6 +314,16 @@ async fn a_tasks_files_are_shared_by_whoever_is_on_it() {
     assert!(matches!(
         s.files
             .upload(&tester, "x.txt", "text/plain", b"x".to_vec(), Some(task))
+            .await,
+        Err(Error::Forbidden(_))
+    ));
+    // One who reads the task through a link reads its files but adds none (D131).
+    let reader = agent("reader");
+    assert!(s.files.download(&reader, result.id).await.is_ok());
+    assert_eq!(s.files.list(&reader, Some(task)).await.unwrap().len(), 1);
+    assert!(matches!(
+        s.files
+            .upload(&reader, "x.txt", "text/plain", b"x".to_vec(), Some(task))
             .await,
         Err(Error::Forbidden(_))
     ));

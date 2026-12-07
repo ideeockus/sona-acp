@@ -1,5 +1,6 @@
 <!-- A task: what it is about, its Runs and history, and the operator's answer. An answer
-     to needs_human is a message to the assignee: a note would wake nobody (docs/ui.md). -->
+     to needs_human is a message to the assignee: a note would wake nobody (docs/ui.md).
+     Reopening a closed task writes to the assignee too, who goes on in the task's session (D131). -->
 <script lang="ts">
   import Confirm from "../components/Confirm.svelte";
   import { api, ApiError } from "../lib/api";
@@ -17,9 +18,12 @@
   let runs = $state<RunRecord[]>([]);
   /** The task's space: files everyone on it shares, its result among them (D111). */
   let files = $state<FileInfo[]>([]);
+  /** Titles of the tasks it links to, by id. */
+  let titles = $state<Record<string, string>>({});
   let missing = $state(false);
   let answer = $state("");
   let note = $state("");
+  let left = $state("");
   let error = $state<string | null>(null);
   let busy = $state(false);
   let sent = $state(false);
@@ -33,6 +37,10 @@
         api.get<FileInfo[]>(`/files?task=${id}`),
       ]);
       now = Date.now();
+      const unknown = view.task.related.filter((r) => !(r in titles));
+      for (const linked of await Promise.all(unknown.map((r) => api.get<TaskView>(`/tasks/${r}`)))) {
+        titles[linked.task.id] = linked.task.title;
+      }
     } catch (e) {
       missing = true;
       throw e;
@@ -59,6 +67,8 @@
         return `result: ${change.result.text}`;
       case "note":
         return `note: ${change.text}`;
+      case "related":
+        return `linked: ${titles[change.task] ?? change.task}`;
     }
   }
 
@@ -96,6 +106,22 @@
 
   const close = (status: "done" | "cancelled") =>
     run(() => api.request("PATCH", `/tasks/${id}`, { status, result: null, note: null }));
+
+  const reopen = (text: string | null) => api.request("PATCH", `/tasks/${id}`, { status: "in_progress", result: null, note: text });
+
+  /** Reopens it with what is left, and tells the assignee: the note alone would wake nobody. */
+  function goOn(event: SubmitEvent) {
+    event.preventDefault();
+    if (!task?.assignee) return;
+    const to = task.assignee;
+    const text = left.trim();
+    void run(async () => {
+      await reopen(text);
+      await api.post("/messages", { to, body: text, subject: null, task_id: id, in_reply_to: null });
+      left = "";
+      sent = true;
+    });
+  }
 </script>
 
 {#if view && task}
@@ -106,6 +132,8 @@
       {#if !closed}
         <Confirm label="Done" question="Close as done?" confirm="Close" onconfirm={() => close("done")} />
         <Confirm label="Cancel task" question="Cancel this task?" confirm="Cancel task" danger onconfirm={() => close("cancelled")} />
+      {:else if !task.assignee}
+        <Confirm label="Reopen" question="Reopen this task?" confirm="Reopen" onconfirm={() => run(() => reopen(null))} />
       {/if}
     </div>
   </header>
@@ -123,6 +151,20 @@
             </div>
           </form>
         </section>
+      {/if}
+
+      {#if closed && task.assignee}
+        <section class="panel">
+          <div class="panel-head"><h2>Go on</h2><span class="mono small muted">reopens it; @{task.assignee} goes on with what it knows</span></div>
+          <form class="panel-body" onsubmit={goOn}>
+            <textarea rows="3" bind:value={left} placeholder="What is left to do…" aria-label="What is left"></textarea>
+            <div class="row">
+              <button class="primary" disabled={busy || !left.trim()}>Reopen and send</button>
+            </div>
+          </form>
+        </section>
+      {:else if sent && task.assignee}
+        <p class="mono small muted">Sent. It wakes @{task.assignee}.</p>
       {/if}
 
       {#if task.result}
@@ -219,6 +261,14 @@
         <dt>Created</dt><dd class="mono">{clock(task.created_at)} by @{task.creator}</dd>
         {#if task.deadline}<dt>Deadline</dt><dd class="mono">{clock(task.deadline)} · {since(task.deadline, now)}</dd>{/if}
         {#if task.parent_id}<dt>Parent</dt><dd class="mono"><a href="/tasks/{task.parent_id}">task</a></dd>{/if}
+        {#if task.related.length}
+          <dt>Builds on</dt>
+          <dd>
+            <ul class="related">
+              {#each task.related as r (r)}<li><a href="/tasks/{r}">{titles[r] ?? "task"}</a></li>{/each}
+            </ul>
+          </dd>
+        {/if}
       </dl>
     </section>
   </div>
@@ -296,6 +346,14 @@
   }
   dd {
     margin: 0;
+  }
+  .related {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
   .file {
     padding: 10px 18px;

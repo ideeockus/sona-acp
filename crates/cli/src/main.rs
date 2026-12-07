@@ -162,6 +162,9 @@ enum TasksCommand {
         assignee: Option<Alias>,
         #[arg(long)]
         parent: Option<TaskId>,
+        /// A task this one builds on; its participants may read it (D131). Repeatable.
+        #[arg(long = "related")]
+        related: Vec<TaskId>,
     },
     Get {
         id: TaskId,
@@ -171,6 +174,7 @@ enum TasksCommand {
         #[arg(long, value_parser = parse_status)]
         status: Option<TaskStatus>,
     },
+    /// Also reopens a closed task: give it a status that is not closed (D131).
     Update {
         id: TaskId,
         /// open, in_progress, needs_human, done or cancelled (D53).
@@ -182,6 +186,9 @@ enum TasksCommand {
         links: Vec<String>,
         #[arg(long)]
         note: Option<String>,
+        /// Links one more task to this one (D131). Repeatable.
+        #[arg(long = "related")]
+        related: Vec<TaskId>,
     },
 }
 
@@ -447,6 +454,7 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
             context,
             assignee,
             parent,
+            related,
         }) => {
             let task = NewTask {
                 title,
@@ -454,6 +462,7 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
                 parent_id: parent,
                 assignee,
                 deadline: None,
+                related,
             };
             (Method::POST, "/v1/tasks".into(), Some(json(task)))
         }
@@ -471,11 +480,13 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
             result,
             links,
             note,
+            related,
         }) => {
             let update = TaskUpdate {
                 status,
                 result: result.map(|text| TaskResult { text, links }),
                 note,
+                related,
             };
             (Method::PATCH, format!("/v1/tasks/{id}"), Some(json(update)))
         }
@@ -795,10 +806,13 @@ mod tests {
         assert_eq!((method, path), (Method::PATCH, format!("/v1/tasks/{id}")));
         assert_eq!(
             body.unwrap(),
-            json!({"status": "done", "result": {"text": "ok", "links": ["a", "b"]}, "note": null})
+            json!({"status": "done", "result": {"text": "ok", "links": ["a", "b"]}, "note": null, "related": []})
         );
         // A link without a result has nowhere to go.
         assert!(parse(&["tasks", "update", &id, "--link", "a"]).is_err());
+        let linked = TaskId::new();
+        let (_, _, body) = request_of(&["tasks", "update", &id, "--related", &linked.to_string()]);
+        assert_eq!(body.unwrap()["related"], json!([linked]));
     }
 
     #[test]

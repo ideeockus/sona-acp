@@ -16,7 +16,7 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
-    /// A closed task never changes again (D72).
+    /// A closed task changes only by its creator or the operator reopening it (D72, D131).
     pub fn is_closed(self) -> bool {
         matches!(self, Self::Done | Self::Cancelled)
     }
@@ -37,6 +37,9 @@ pub struct NewTask {
     pub parent_id: Option<TaskId>,
     pub assignee: Option<Alias>,
     pub deadline: Option<Timestamp>,
+    /// Tasks this one builds on: its participants may read them (D131).
+    #[serde(default)]
+    pub related: Vec<TaskId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +60,9 @@ pub struct Task {
     /// The chain the task was created in: an agent's Run, or none for the operator.
     #[serde(default)]
     pub correlation_id: Option<CorrelationId>,
+    /// Tasks this one builds on: its participants may read them (D131).
+    #[serde(default)]
+    pub related: Vec<TaskId>,
 }
 
 impl Task {
@@ -74,6 +80,9 @@ pub struct TaskUpdate {
     pub status: Option<TaskStatus>,
     pub result: Option<TaskResult>,
     pub note: Option<String>,
+    /// Tasks to link to this one, besides those linked already (D131).
+    #[serde(default)]
+    pub related: Vec<TaskId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +92,7 @@ pub enum Change {
     Status { from: TaskStatus, to: TaskStatus },
     Result { result: TaskResult },
     Note { text: String },
+    Related { task: TaskId },
 }
 
 /// An append-only history record. Who and when are set by Task Manager.
@@ -97,6 +107,10 @@ pub struct HistoryEntry {
 pub struct TaskView {
     pub task: Task,
     pub history: Vec<HistoryEntry>,
+    /// Set when the caller reads the task only through a link from this task, not as
+    /// its participant: then it may read the task and its files, not change them (D131).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<TaskId>,
 }
 
 /// What agents and the operator call. Exposed through the external API.
@@ -106,10 +120,11 @@ pub struct TaskView {
 pub trait TaskManager: Send + Sync {
     async fn create_task(&self, caller: &Caller, task: NewTask) -> Result<Task>;
 
-    /// Participants and the operator only.
+    /// Participants and the operator, and the participants of a task that links to it.
     async fn get_task(&self, caller: &Caller, id: TaskId) -> Result<TaskView>;
 
-    /// Participants and the operator only. Closing is for the creator and the operator.
+    /// Participants and the operator only. Closing and reopening are for the creator and
+    /// the operator.
     async fn update_task(&self, caller: &Caller, id: TaskId, update: TaskUpdate) -> Result<Task>;
 
     /// The newest tasks, all or of one status, newest first. The operator only: an

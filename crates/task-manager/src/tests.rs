@@ -84,6 +84,7 @@ fn new_task() -> NewTask {
         parent_id: None,
         assignee: Some(alias("coder")),
         deadline: None,
+        related: Vec::new(),
     }
 }
 
@@ -181,7 +182,7 @@ async fn operator_may_close_any_task() {
 }
 
 #[tokio::test]
-async fn closed_task_never_changes() {
+async fn closed_task_changes_only_by_reopening() {
     let m = manager().await;
     let task = created(&m).await;
     m.update_task(&agent("manager"), task.id, status(TaskStatus::Done))
@@ -192,12 +193,164 @@ async fn closed_task_never_changes() {
         ..TaskUpdate::default()
     };
     assert!(matches!(
-        m.update_task(&agent("manager"), task.id, note).await,
+        m.update_task(&agent("manager"), task.id, note.clone())
+            .await,
         Err(Error::InvalidInput(_))
     ));
+    // The assignee works on it but does not reopen it; neither does closing it again.
     assert!(matches!(
-        m.update_task(&operator(), task.id, status(TaskStatus::Open))
+        m.update_task(&agent("coder"), task.id, status(TaskStatus::InProgress))
             .await,
+        Err(Error::Forbidden(_))
+    ));
+    assert!(matches!(
+        m.update_task(&agent("manager"), task.id, status(TaskStatus::Cancelled))
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
+
+    // The creator reopens it with what to do next; the result stays until a new one.
+    let reopened = m
+        .update_task(
+            &agent("manager"),
+            task.id,
+            TaskUpdate {
+                status: Some(TaskStatus::InProgress),
+                ..note
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(reopened.status, TaskStatus::InProgress);
+    m.update_task(&operator(), task.id, status(TaskStatus::Cancelled))
+        .await
+        .unwrap();
+    m.update_task(&operator(), task.id, status(TaskStatus::Open))
+        .await
+        .unwrap();
+
+    let history = m.get_task(&operator(), task.id).await.unwrap().history;
+    let reopen = &history[2];
+    assert_eq!(reopen.who, alias("manager"));
+    assert_eq!(
+        reopen.change,
+        Change::Status {
+            from: TaskStatus::Done,
+            to: TaskStatus::InProgress
+        }
+    );
+    assert_eq!(
+        history[3].change,
+        Change::Note {
+            text: "one more thing".to_owned()
+        }
+    );
+}
+
+/// `@manager` links its earlier task to one for `@stranger`.
+async fn linked(m: &SqliteTaskManager) -> (Task, Task) {
+    let earlier = created(m).await;
+    let later = m
+        .create_task(
+            &agent("manager"),
+            NewTask {
+                assignee: Some(alias("stranger")),
+                related: vec![earlier.id],
+                ..new_task()
+            },
+        )
+        .await
+        .unwrap();
+    (earlier, later)
+}
+
+#[tokio::test]
+async fn a_link_lets_the_participants_read_a_task_but_not_change_it() {
+    let m = manager().await;
+    let (earlier, later) = linked(&m).await;
+    assert_eq!(later.related, vec![earlier.id]);
+
+    let view = m.get_task(&agent("stranger"), earlier.id).await.unwrap();
+    assert_eq!(view.task.id, earlier.id);
+    assert_eq!(view.via, Some(later.id));
+    assert_eq!(
+        m.get_task(&agent("coder"), earlier.id).await.unwrap().via,
+        None
+    );
+    assert_eq!(m.get_task(&operator(), earlier.id).await.unwrap().via, None);
+    assert!(matches!(
+        m.update_task(
+            &agent("stranger"),
+            earlier.id,
+            status(TaskStatus::InProgress)
+        )
+        .await,
+        Err(Error::NotFound(_))
+    ));
+    // One step only: a task the earlier one links to stays closed to @stranger.
+    let first = m.create_task(&agent("coder"), new_task()).await.unwrap();
+    m.update_task(
+        &agent("coder"),
+        earlier.id,
+        TaskUpdate {
+            related: vec![first.id],
+            ..TaskUpdate::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        m.get_task(&agent("stranger"), first.id).await,
+        Err(Error::NotFound(_))
+    ));
+
+    let history = m.get_task(&operator(), later.id).await.unwrap().history;
+    assert_eq!(history[1].change, Change::Related { task: earlier.id });
+}
+
+#[tokio::test]
+async fn only_tasks_the_linker_reads_are_linked_and_once() {
+    let m = manager().await;
+    let (earlier, later) = linked(&m).await;
+    let link = |ids: Vec<TaskId>| TaskUpdate {
+        related: ids,
+        ..TaskUpdate::default()
+    };
+    let foreign = m
+        .create_task(
+            &agent("tester"),
+            NewTask {
+                assignee: None,
+                ..new_task()
+            },
+        )
+        .await
+        .unwrap();
+
+    for (ids, expected) in [
+        (vec![foreign.id], "NotFound"),
+        (vec![later.id], "InvalidInput"),
+        (vec![earlier.id], "InvalidInput"),
+        (vec![foreign.id, foreign.id], "NotFound"),
+    ] {
+        let error = m
+            .update_task(&agent("manager"), later.id, link(ids))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:?}").starts_with(expected), "{error:?}");
+    }
+    // Who reads a task through a link may pass it on, as it could pass on its text.
+    m.update_task(&operator(), later.id, link(vec![foreign.id]))
+        .await
+        .unwrap();
+    let own = m.create_task(&agent("stranger"), new_task()).await.unwrap();
+    m.update_task(&agent("stranger"), own.id, link(vec![earlier.id]))
+        .await
+        .unwrap();
+
+    let many = (0..20).map(|_| TaskId::new()).collect::<Vec<_>>();
+    assert!(matches!(
+        m.update_task(&agent("manager"), later.id, link(many)).await,
         Err(Error::InvalidInput(_))
     ));
 }
@@ -218,6 +371,7 @@ async fn result_and_note_land_in_history() {
                 status: Some(TaskStatus::InProgress),
                 result: Some(result.clone()),
                 note: Some("see the MR".to_owned()),
+                related: Vec::new(),
             },
         )
         .await
