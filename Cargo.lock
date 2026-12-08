@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "clap",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-agent-journal"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-agent-memory"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-agent-registry"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-agent-runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "control-plane-common",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-common"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-file-storage"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-message-broker"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-scheduler"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-skills"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-task-manager"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-test-support"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-tool-gateway"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "control-plane-web"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "control-plane-common",
