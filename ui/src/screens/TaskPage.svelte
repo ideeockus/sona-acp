@@ -208,7 +208,7 @@
       <section class="panel">
         <div class="panel-head"><h2>Runs</h2><a class="mono small muted" href="/journal?task={id}">Journal</a></div>
         <div class="table-wrap">
-          <table>
+          <table class="runs">
             <thead><tr><th>Agent</th><th>Started</th><th>Took</th><th>Outcome</th><th>Cost</th></tr></thead>
             <tbody class="mono">
               {#each theirRuns as r (r.run_id)}
@@ -364,10 +364,10 @@
     gap: 6px 16px;
     border-top: 1px solid var(--line);
   }
-  /* A phone keeps what, state and when; the rest is on wider screens. */
+  /* A phone keeps who, when and how a Run ended; the rest is on wider screens. */
   @media (max-width: 720px) {
-    table :is(th, td):nth-child(3),
-    table :is(th, td):nth-child(5) {
+    .runs :is(th, td):nth-child(3),
+    .runs :is(th, td):nth-child(5) {
       display: none;
     }
   }
