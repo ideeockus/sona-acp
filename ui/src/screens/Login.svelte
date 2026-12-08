@@ -5,11 +5,19 @@
   import { ApiError } from "../lib/api";
   import { navigate, route } from "../lib/router.svelte";
   import { login } from "../lib/session.svelte";
+  import { applyTheme, shownTheme } from "../lib/theme";
 
   let credential = $state("");
   let shown = $state(false);
   let error = $state<string | null>(null);
   let busy = $state(false);
+  let theme = $state(shownTheme());
+
+  /** The other theme, kept as the choice Settings shows. */
+  function switchTheme() {
+    theme = theme === "dark" ? "light" : "dark";
+    applyTheme(theme);
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -36,6 +44,22 @@
     <header>
       <img src="/logo.png" alt="" width="24" height="24" />
       <span class="name">sona</span>
+      <button
+        type="button"
+        class="theme"
+        aria-label={theme === "dark" ? "Light theme" : "Dark theme"}
+        title={theme === "dark" ? "Light theme" : "Dark theme"}
+        onclick={switchTheme}
+      >
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          {#if theme === "dark"}
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+          {:else}
+            <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" />
+          {/if}
+        </svg>
+      </button>
     </header>
 
     <main>
@@ -143,6 +167,25 @@
     display: flex;
     align-items: center;
     gap: 12px;
+  }
+  .theme {
+    margin-left: auto;
+    width: 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    backdrop-filter: blur(8px);
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .theme:hover {
+    color: var(--text);
+    border-color: var(--line-strong);
   }
   .name {
     font-size: 18px;

@@ -15,7 +15,7 @@
     <script>
       // Before the first paint, so the page never flashes the other theme.
       try {
-        const choice = localStorage.getItem("theme") ?? "dark";
+        const choice = localStorage.getItem("theme") ?? "system";
         const light = choice === "light" || (choice === "system" && matchMedia("(prefers-color-scheme: light)").matches);
         document.documentElement.dataset.theme = light ? "light" : "dark";
       } catch {}
