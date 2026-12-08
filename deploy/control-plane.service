@@ -1,0 +1,39 @@
+# The control plane under systemd (D128). Copy to /etc/systemd/system/.
+#
+# It runs as its own user in the docker group: Docker starts every Run, and Pi in the
+# container runs as the owner of data_dir (D90). The docker group is root on the host
+# all the same (D84); the rest of the system stays read-only to the service.
+#
+# /etc/sona/env, root only (600): the provider keys named in [providers], the S3 keys
+# of [storage], SONA_SEARXNG_SECRET for compose.
+
+[Unit]
+Description=Sona Agents Plane control plane
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=sona
+Group=sona
+SupplementaryGroups=docker
+EnvironmentFile=/etc/sona/env
+Environment=HOME=/var/lib/sona
+ExecStart=/opt/sona/current/bin/control-plane --config /etc/sona/control-plane.toml serve
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sona
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

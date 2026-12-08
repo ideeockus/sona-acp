@@ -1,0 +1,110 @@
+//! `control-plane`: one process with every component (D20, D44).
+//!
+//! Logs go to stderr; whoever runs the process collects and rotates them.
+
+mod assemble;
+mod config;
+
+use assemble::assemble;
+use clap::{Parser, Subcommand};
+use config::Config;
+use control_plane_agent_registry::SqliteRegistry;
+use control_plane_api::router;
+use control_plane_common::registry::Credentials;
+use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(version, about = "Agent Control Plane")]
+struct Cli {
+    /// The configuration file.
+    #[arg(long)]
+    config: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Creates the operator's credential and prints it once (D71).
+    Init,
+    /// Runs the control plane.
+    Serve,
+}
+
+pub(crate) type Failure = Box<dyn std::error::Error>;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .init();
+
+    let result = match Config::load(&cli.config) {
+        Ok(config) => match cli.command {
+            Command::Init => init(config).await,
+            Command::Serve => serve(config).await,
+        },
+        Err(e) => Err(e.into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("control-plane: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Goes straight to Registry: the API needs a credential, and this makes the first one.
+async fn init(config: Config) -> Result<(), Failure> {
+    std::fs::create_dir_all(&config.data_dir)?;
+    let registry = SqliteRegistry::new(database(&config.data_dir, "registry").await?).await?;
+    let credential = registry.create_operator(&config.operator).await?;
+    // Only its hash is stored, so this is the one time it can be shown (D68).
+    println!("{}", credential.expose());
+    Ok(())
+}
+
+async fn serve(config: Config) -> Result<(), Failure> {
+    std::fs::create_dir_all(&config.data_dir)?;
+    let listen = config.listen;
+    let app = router(assemble(config).await?);
+    let listener = TcpListener::bind(listen).await?;
+    tracing::info!(address = %listener.local_addr()?, "listening");
+
+    // Active Runs are not drained on shutdown: the next start revokes their tokens
+    // (D24) and delivers their messages again (D49).
+    let mut terminate = signal(SignalKind::terminate())?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+        })
+        .await?;
+    tracing::info!("stopped");
+    Ok(())
+}
+
+/// One SQLite file per component (D33).
+pub(crate) async fn database(data_dir: &Path, name: &str) -> Result<SqlitePool, sqlx::Error> {
+    let options = SqliteConnectOptions::new()
+        .filename(data_dir.join(format!("{name}.db")))
+        .create_if_missing(true)
+        // Readers do not block the writer.
+        .journal_mode(SqliteJournalMode::Wal);
+    SqlitePoolOptions::new().connect_with(options).await
+}
