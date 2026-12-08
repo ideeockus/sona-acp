@@ -1,11 +1,17 @@
 //! Runs as Agent Runtime keeps them, on SQLite (D33, D97).
 
-use control_plane_common::runtime::{LimitSettings, RunFilter, RunOutcome, RunRecord, Usage};
+use control_plane_common::runtime::{
+    LimitSettings, RunFilter, RunOutcome, RunRecord, Spend, Usage,
+};
 use control_plane_common::{Alias, CorrelationId, Error, Result, RunId, Timestamp, parse_stored};
 use sqlx::SqlitePool;
 
 /// The newest Runs a listing returns.
 const LIST_LIMIT: i64 = 100;
+
+/// A [`RunFilter`], bound as agent, chain, session and start in that order.
+const MATCHES: &str = "(?1 IS NULL OR agent = ?1) AND (?2 IS NULL OR correlation_id = ?2)
+     AND (?3 IS NULL OR session = ?3) AND (?4 IS NULL OR started_at >= ?4)";
 
 pub(crate) struct RunStore {
     pool: SqlitePool,
@@ -140,21 +146,42 @@ impl RunStore {
     }
 
     pub(crate) async fn list(&self, filter: &RunFilter) -> Result<Vec<RunRecord>> {
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, agent, card_version, session, correlation_id, started_at, finished_at, outcome,
-                    reason, tokens_in, tokens_out, cost_micros
-             FROM runs
-             WHERE (?1 IS NULL OR agent = ?1) AND (?2 IS NULL OR correlation_id = ?2)
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT id, agent, card_version, session, correlation_id, started_at, finished_at,
+                    outcome, reason, tokens_in, tokens_out, cost_micros
+             FROM runs WHERE {MATCHES}
              ORDER BY started_at DESC
-             LIMIT ?3",
-        )
+             LIMIT ?5"
+        ))
         .bind(filter.agent.as_ref().map(|a| a.as_str().to_owned()))
         .bind(filter.chain.map(|c| c.to_string()))
+        .bind(filter.session.map(|s| s.to_string()))
+        .bind(filter.since.map(Timestamp::as_unix_millis))
         .bind(LIST_LIMIT)
         .fetch_all(&self.pool)
         .await
         .map_err(Error::internal)?;
         rows.into_iter().map(Row::into_record).collect()
+    }
+
+    /// Every Run that matches, summed rather than paged.
+    pub(crate) async fn spend(&self, filter: &RunFilter) -> Result<Spend> {
+        let (runs, failed, cost): (i64, i64, i64) = sqlx::query_as(&format!(
+            "SELECT COUNT(*), COALESCE(SUM(outcome = 'error'), 0), COALESCE(SUM(cost_micros), 0)
+             FROM runs WHERE {MATCHES}"
+        ))
+        .bind(filter.agent.as_ref().map(|a| a.as_str().to_owned()))
+        .bind(filter.chain.map(|c| c.to_string()))
+        .bind(filter.session.map(|s| s.to_string()))
+        .bind(filter.since.map(Timestamp::as_unix_millis))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(Error::internal)?;
+        Ok(Spend {
+            runs: to_u32(runs)?,
+            failed: to_u32(failed)?,
+            cost_micros: to_u64(cost)?,
+        })
     }
 
     pub(crate) async fn get(&self, run_id: RunId) -> Result<RunRecord> {

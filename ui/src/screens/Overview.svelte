@@ -3,23 +3,34 @@
   import Ring from "../components/Ring.svelte";
   import { look } from "../lib/agent";
   import { api } from "../lib/api";
-  import { since, sessionLabel, short } from "../lib/format";
+  import { dollars, since, sessionLabel, short } from "../lib/format";
   import { poll } from "../lib/poll.svelte";
-  import type { Agent, Conversation, Status, Task } from "../lib/types";
+  import { DAY, nearLimit, ofLimit, spend, startOfToday } from "../lib/runs";
+  import type { Agent, ChainSpend, Conversation, Spend, Status, Task } from "../lib/types";
 
   let status = $state<Status | null>(null);
   let agents = $state<Agent[]>([]);
   let conversations = $state<Conversation[]>([]);
   let waiting = $state<Task[]>([]);
+  let today = $state<Spend | null>(null);
+  let week = $state<Spend | null>(null);
+  /** What each running chain spent against its limit. */
+  let chains = $state<Record<string, ChainSpend>>({});
   let now = $state(Date.now());
 
   poll(async () => {
-    [status, agents, conversations, waiting] = await Promise.all([
+    [status, agents, conversations, waiting, today, week] = await Promise.all([
       api.get<Status>("/status"),
       api.get<Agent[]>("/agents"),
       api.get<Conversation[]>("/conversations"),
       api.get<Task[]>("/tasks?status=needs_human"),
+      spend({ since: startOfToday() }),
+      spend({ since: Date.now() - 7 * DAY }),
     ]);
+    const ids = [...new Set(status.agents.flatMap((a) => (a.run ? [a.run.correlation_id] : [])))];
+    chains = Object.fromEntries(
+      await Promise.all(ids.map(async (id) => [id, await api.get<ChainSpend>(`/chains/${id}/spend`)] as const)),
+    );
     now = Date.now();
   });
 
@@ -44,6 +55,10 @@
       <span><b>{running.length}</b> running</span>
       <span><b class:live={needYou > 0}>{needYou}</b> need you</span>
       {#if status.stopped_chains.length}<span><b>{status.stopped_chains.length}</b> chains stopped</span>{/if}
+      {#if today && week}
+        <span><b>{dollars(today.cost_micros)}</b> today</span>
+        <span><b>{dollars(week.cost_micros)}</b> 7 days</span>
+      {/if}
     </p>
   {/if}
 </header>
@@ -125,14 +140,19 @@
         <div class="panel-head"><h2 id="running">Running</h2></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Agent</th><th>Session</th><th>Chain</th><th>For</th></tr></thead>
+            <thead><tr><th>Agent</th><th>Session</th><th>Chain</th><th>Spent</th><th>For</th></tr></thead>
             <tbody>
               {#each running as a (a.alias)}
                 {#if a.run}
+                  {@const chain = chains[a.run.correlation_id]}
                   <tr>
                     <td><a class="agent" style="--hue: {hue(a.alias) ?? 28}" href="/runs/{a.run.run_id}">{a.alias}</a></td>
                     <td class="mono muted">{sessionLabel(a.run.session)}</td>
                     <td class="mono muted"><a href="/journal?chain={a.run.correlation_id}">{short(a.run.correlation_id)}</a></td>
+                    <td class="mono" class:muted={!chain || !nearLimit(chain)} class:failed={chain && nearLimit(chain)}
+                      title={chain ? `${chain.runs} of ${chain.runs_limit} Runs${chain.since ? ", since resumed" : ""}` : undefined}>
+                      {chain ? ofLimit(chain) : "…"}
+                    </td>
                     <td class="mono live">{since(a.run.started_at, now)}</td>
                   </tr>
                 {/if}

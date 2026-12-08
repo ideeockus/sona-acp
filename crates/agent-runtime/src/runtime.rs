@@ -10,7 +10,8 @@ use control_plane_common::broker::{InboxDelivery, Notifications};
 use control_plane_common::journal::{Component, Event, JournalWriter, Outcome};
 use control_plane_common::registry::{AgentDirectory, Credentials, ModelRef, Secret};
 use control_plane_common::runtime::{
-    ActiveRun, LimitSettings, ModelInfo, RunControl, RunFilter, RunRecord, TranscriptEntry,
+    ActiveRun, ChainSpend, LimitSettings, ModelInfo, RunControl, RunFilter, RunRecord, Spend,
+    TranscriptEntry,
 };
 use control_plane_common::skills::SkillMounts;
 use control_plane_common::{
@@ -387,6 +388,25 @@ impl RunControl for Runtime {
     async fn runs(&self, caller: &Caller, filter: RunFilter) -> Result<Vec<RunRecord>> {
         caller.require_operator()?;
         self.inner.runs.list(&filter).await
+    }
+
+    async fn spend(&self, caller: &Caller, filter: RunFilter) -> Result<Spend> {
+        caller.require_operator()?;
+        self.inner.runs.spend(&filter).await
+    }
+
+    async fn chain_spend(&self, caller: &Caller, chain: CorrelationId) -> Result<ChainSpend> {
+        caller.require_operator()?;
+        let since = self.inner.inbox.resumed_at(chain).await?;
+        let (runs, cost_micros) = self.inner.runs.chain_spent(chain, since).await?;
+        let limits = self.inner.limits();
+        Ok(ChainSpend {
+            runs,
+            cost_micros,
+            since,
+            runs_limit: limits.runs_per_chain,
+            cost_limit_micros: limits.cost_per_chain_micros,
+        })
     }
 
     async fn run(&self, caller: &Caller, run_id: RunId) -> Result<RunRecord> {

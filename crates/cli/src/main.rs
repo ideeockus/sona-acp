@@ -88,12 +88,11 @@ enum Command {
     /// What the model saw and did in a Run (D102).
     Transcript { run: RunId },
     /// The newest Runs with what they spent (D97).
-    Runs {
-        #[arg(long)]
-        agent: Option<Alias>,
-        #[arg(long)]
-        chain: Option<CorrelationId>,
-    },
+    Runs(RunsFilter),
+    /// What every Run that matches spent, summed rather than paged.
+    Spend(RunsFilter),
+    /// What a chain spent against its safeguards, since it began or was resumed (D100).
+    ChainSpend { chain: CorrelationId },
     /// The models Pi has a key for: what a card may name (D104).
     Models,
     /// External senders such as @github, which bring events in (D110).
@@ -699,22 +698,52 @@ fn request(command: Command) -> Result<(Method, String, Option<Value>), String> 
         Command::Schedules(SchedulesCommand::Delete { id }) => {
             (Method::DELETE, format!("/v1/schedules/{id}"), None)
         }
-        Command::Runs { agent, chain } => {
-            let mut query = Vec::new();
-            if let Some(agent) = agent {
-                query.push(format!("agent={}", agent.as_str()));
-            }
-            if let Some(chain) = chain {
-                query.push(format!("chain={chain}"));
-            }
-            let query = if query.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", query.join("&"))
-            };
-            (Method::GET, format!("/v1/runs{query}"), None)
-        }
+        Command::Runs(filter) => (Method::GET, format!("/v1/runs{}", filter.query()), None),
+        Command::Spend(filter) => (
+            Method::GET,
+            format!("/v1/runs/spend{}", filter.query()),
+            None,
+        ),
+        Command::ChainSpend { chain } => (Method::GET, format!("/v1/chains/{chain}/spend"), None),
     })
+}
+
+/// Which Runs: any of the filters, all or none.
+#[derive(Args)]
+struct RunsFilter {
+    #[arg(long)]
+    agent: Option<Alias>,
+    #[arg(long)]
+    chain: Option<CorrelationId>,
+    /// `task-<id>` or `chain-<id>`.
+    #[arg(long)]
+    session: Option<SessionKey>,
+    /// Runs started at or after it, in RFC 3339.
+    #[arg(long)]
+    since: Option<Timestamp>,
+}
+
+impl RunsFilter {
+    fn query(&self) -> String {
+        let mut query = Vec::new();
+        if let Some(agent) = &self.agent {
+            query.push(format!("agent={}", agent.as_str()));
+        }
+        if let Some(chain) = self.chain {
+            query.push(format!("chain={chain}"));
+        }
+        if let Some(session) = self.session {
+            query.push(format!("session={session}"));
+        }
+        if let Some(since) = self.since {
+            query.push(format!("since={since}"));
+        }
+        if query.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", query.join("&"))
+        }
+    }
 }
 
 /// Parsed here first, so a malformed card fails before it reaches the API.
@@ -846,6 +875,27 @@ mod tests {
         let chain = CorrelationId::new();
         let (_, path, _) = request_of(&["runs", "--agent", "coder", "--chain", &chain.to_string()]);
         assert_eq!(path, format!("/v1/runs?agent=coder&chain={chain}"));
+    }
+
+    #[test]
+    fn spend_takes_the_same_filters_and_a_chain_its_own() {
+        let task = TaskId::new();
+        let session = format!("task-{task}");
+        let (_, path, _) = request_of(&[
+            "spend",
+            "--session",
+            &session,
+            "--since",
+            "2026-12-08T00:00:00Z",
+        ]);
+        assert_eq!(
+            path,
+            format!("/v1/runs/spend?session={session}&since=2026-12-08T00:00:00Z")
+        );
+        assert!(parse(&["spend", "--since", "yesterday"]).is_err());
+        let chain = CorrelationId::new();
+        let (_, path, _) = request_of(&["chain-spend", &chain.to_string()]);
+        assert_eq!(path, format!("/v1/chains/{chain}/spend"));
     }
 
     #[test]

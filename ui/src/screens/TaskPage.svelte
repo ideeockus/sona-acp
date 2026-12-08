@@ -7,15 +7,18 @@
   import { bytes, clock, dollars, since } from "../lib/format";
   import { markdown } from "../lib/markdown";
   import { poll } from "../lib/poll.svelte";
-  import { took } from "../lib/runs";
+  import { nearLimit, ofLimit, spend, took } from "../lib/runs";
   import { session } from "../lib/session.svelte";
   import { statusLabel } from "../lib/tasks";
-  import type { Alias, Change, FileInfo, RunRecord, Task, TaskView } from "../lib/types";
+  import type { Alias, Change, ChainSpend, FileInfo, RunRecord, Spend, Task, TaskView } from "../lib/types";
 
   let { id }: { id: string } = $props();
 
   let view = $state<TaskView | null>(null);
+  /** The newest of its Runs; `spent` counts them all. */
   let runs = $state<RunRecord[]>([]);
+  let spent = $state<Spend | null>(null);
+  let chain = $state<ChainSpend | null>(null);
   /** The task's space: files everyone on it shares, its result among them (D111). */
   let files = $state<FileInfo[]>([]);
   /** Titles of the tasks it links to, by id. */
@@ -31,11 +34,15 @@
 
   poll(async () => {
     try {
-      [view, runs, files] = await Promise.all([
+      [view, runs, spent, files] = await Promise.all([
         api.get<TaskView>(`/tasks/${id}`),
-        api.get<RunRecord[]>("/runs"),
+        api.get<RunRecord[]>(`/runs?session=task-${id}`),
+        spend({ session: `task-${id}` }),
         api.get<FileInfo[]>(`/files?task=${id}`),
       ]);
+      // The chain its latest Run spends in; one the operator made has none of its own.
+      const of = runs[0]?.correlation_id ?? view.task.correlation_id;
+      chain = of ? await api.get<ChainSpend>(`/chains/${of}/spend`) : null;
       now = Date.now();
       const unknown = view.task.related.filter((r) => !(r in titles));
       for (const linked of await Promise.all(unknown.map((r) => api.get<TaskView>(`/tasks/${r}`)))) {
@@ -49,7 +56,6 @@
 
   const task = $derived(view?.task);
   const closed = $derived(task?.status === "done" || task?.status === "cancelled");
-  const theirRuns = $derived(runs.filter((r) => r.session === `task-${id}`));
 
   /** Every agent on it: its creator unless the operator made it, the assignee, and whoever wrote in it. */
   function tookPart(t: Task): Alias[] {
@@ -206,12 +212,18 @@
       {/if}
 
       <section class="panel">
-        <div class="panel-head"><h2>Runs</h2><a class="mono small muted" href="/journal?task={id}">Journal</a></div>
+        <div class="panel-head">
+          <h2>Runs</h2>
+          <span class="mono small muted">
+            {#if spent && spent.runs > runs.length}latest {runs.length} of {spent.runs} ·{/if}
+            <a class="muted" href="/journal?task={id}">Journal</a>
+          </span>
+        </div>
         <div class="table-wrap">
           <table class="runs">
             <thead><tr><th>Agent</th><th>Started</th><th>Took</th><th>Outcome</th><th>Cost</th></tr></thead>
             <tbody class="mono">
-              {#each theirRuns as r (r.run_id)}
+              {#each runs as r (r.run_id)}
                 <tr>
                   <td><a href="/runs/{r.run_id}">{r.agent}</a></td>
                   <td>{clock(r.started_at)}</td>
@@ -220,7 +232,7 @@
                   <td>{dollars(r.usage.cost_micros)}</td>
                 </tr>
               {:else}
-                <tr><td colspan="5" class="muted plain">No Runs among the latest.</td></tr>
+                <tr><td colspan="5" class="muted plain">No Runs yet.</td></tr>
               {/each}
             </tbody>
           </table>
@@ -259,6 +271,16 @@
         <dt>Took part</dt>
         <dd class="mono">{tookPart(task).map((m) => `@${m}`).join(", ") || "—"}</dd>
         <dt>Created</dt><dd class="mono">{clock(task.created_at)} by @{task.creator}</dd>
+        {#if spent}
+          <dt>Spent</dt>
+          <dd class="mono">{dollars(spent.cost_micros)} · {spent.runs === 1 ? "1 Run" : `${spent.runs} Runs`}{spent.failed ? ` · ${spent.failed} failed` : ""}</dd>
+        {/if}
+        {#if chain}
+          <dt>Chain</dt>
+          <dd class="mono" class:failed={nearLimit(chain)} title="{chain.runs} of {chain.runs_limit} Runs">
+            {ofLimit(chain)}{chain.since ? " since resumed" : ""}
+          </dd>
+        {/if}
         {#if task.deadline}<dt>Deadline</dt><dd class="mono">{clock(task.deadline)} · {since(task.deadline, now)}</dd>{/if}
         {#if task.parent_id}<dt>Parent</dt><dd class="mono"><a href="/tasks/{task.parent_id}">task</a></dd>{/if}
         {#if task.related.length}

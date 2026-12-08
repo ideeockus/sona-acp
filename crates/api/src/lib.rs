@@ -29,8 +29,8 @@ use control_plane_common::registry::{
     ModelRef,
 };
 use control_plane_common::runtime::{
-    LimitSettings, LimitsEdit, ModelInfo, ModelProxy, RunControl, RunFilter, RunRecord,
-    TranscriptEntry,
+    ChainSpend, LimitSettings, LimitsEdit, ModelInfo, ModelProxy, RunControl, RunFilter, RunRecord,
+    Spend, TranscriptEntry,
 };
 use control_plane_common::schedules::{NewSchedule, Schedule, ScheduleUpdate, Schedules};
 use control_plane_common::skills::{
@@ -101,8 +101,10 @@ pub fn router(services: Services) -> Router {
         .route("/v1/chains/{id}/handoffs", get(handoffs))
         .route("/v1/chains/{id}/stop", post(stop_chain))
         .route("/v1/chains/{id}/resume", post(resume_chain))
+        .route("/v1/chains/{id}/spend", get(chain_spend))
         .route("/v1/status", get(status))
         .route("/v1/runs", get(list_runs))
+        .route("/v1/runs/spend", get(runs_spend))
         .route("/v1/runs/{id}", get(get_run))
         .route("/v1/runs/{id}/transcript", get(run_transcript))
         .route("/v1/journal", get(read_journal))
@@ -991,11 +993,24 @@ async fn status(State(s): Shared, Authenticated(caller): Authenticated) -> Reply
     }))
 }
 
-/// Either filter, both, or none.
+/// Any of the filters, all or none; `since` in RFC 3339.
 #[derive(Deserialize)]
 struct RunsQuery {
     agent: Option<String>,
     chain: Option<String>,
+    session: Option<String>,
+    since: Option<String>,
+}
+
+impl RunsQuery {
+    fn filter(&self) -> Result<RunFilter, Error> {
+        Ok(RunFilter {
+            agent: self.agent.as_deref().map(parse).transpose()?,
+            chain: self.chain.as_deref().map(parse).transpose()?,
+            session: self.session.as_deref().map(parse).transpose()?,
+            since: self.since.as_deref().map(parse).transpose()?,
+        })
+    }
 }
 
 async fn list_runs(
@@ -1003,11 +1018,23 @@ async fn list_runs(
     Authenticated(caller): Authenticated,
     Query(query): Query<RunsQuery>,
 ) -> Reply<Vec<RunRecord>> {
-    let filter = RunFilter {
-        agent: query.agent.as_deref().map(parse).transpose()?,
-        chain: query.chain.as_deref().map(parse).transpose()?,
-    };
-    Ok(Json(s.runs.runs(&caller, filter).await?))
+    Ok(Json(s.runs.runs(&caller, query.filter()?).await?))
+}
+
+async fn runs_spend(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Query(query): Query<RunsQuery>,
+) -> Reply<Spend> {
+    Ok(Json(s.runs.spend(&caller, query.filter()?).await?))
+}
+
+async fn chain_spend(
+    State(s): Shared,
+    Authenticated(caller): Authenticated,
+    Path(id): Path<String>,
+) -> Reply<ChainSpend> {
+    Ok(Json(s.runs.chain_spend(&caller, parse(&id)?).await?))
 }
 
 async fn get_run(

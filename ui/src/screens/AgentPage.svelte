@@ -7,14 +7,16 @@
   import { clock, dollars, firstLine, since, sessionLabel } from "../lib/format";
   import { poll } from "../lib/poll.svelte";
   import { navigate } from "../lib/router.svelte";
-  import { spendSince, startOfToday, took } from "../lib/runs";
-  import type { Agent, AgentVersion, MemoryRecord, RunRecord, Skill, Status, Task, Thread } from "../lib/types";
+  import { DAY, spend, startOfToday, took } from "../lib/runs";
+  import type { Agent, AgentVersion, MemoryRecord, RunRecord, Skill, Spend, Status, Task, Thread } from "../lib/types";
 
   let { alias }: { alias: string } = $props();
 
   let agent = $state<Agent | null>(null);
   let versions = $state<AgentVersion[]>([]);
   let runs = $state<RunRecord[]>([]);
+  let today = $state<Spend | null>(null);
+  let week = $state<Spend | null>(null);
   let tasks = $state<Task[]>([]);
   let status = $state<Status | null>(null);
   let memory = $state<MemoryRecord[]>([]);
@@ -25,10 +27,12 @@
 
   poll(async () => {
     try {
-      [agent, versions, runs, tasks, status, memory, library, threads] = await Promise.all([
+      [agent, versions, runs, today, week, tasks, status, memory, library, threads] = await Promise.all([
         api.get<Agent>(`/agents/${alias}`),
         api.get<AgentVersion[]>(`/agents/${alias}/versions`),
         api.get<RunRecord[]>(`/runs?agent=${alias}`),
+        spend({ agent: alias, since: startOfToday() }),
+        spend({ agent: alias, since: Date.now() - 7 * DAY }),
         api.get<Task[]>("/tasks"),
         api.get<Status>("/status"),
         api.get<MemoryRecord[]>(`/agents/${alias}/memory`),
@@ -50,8 +54,6 @@
 
   const me = $derived(status?.agents.find((a) => a.alias === alias));
   const seen = $derived(look(me));
-  const week = $derived(spendSince(runs, now - 7 * 86_400_000));
-  const today = $derived(spendSince(runs, startOfToday()));
   const theirs = $derived(
     tasks.filter((t) => t.assignee === alias || t.participants.includes(alias) || t.creator === alias),
   );
@@ -98,10 +100,10 @@
 
   <div class="screen-body">
     <section class="panel stats">
-      <div><span class="muted">Runs today</span><b class="mono">{today.runs}{today.partial ? "+" : ""}</b></div>
-      <div><span class="muted">Cost today</span><b class="mono">{dollars(today.cost)}{today.partial ? "+" : ""}</b></div>
-      <div><span class="muted">Cost, 7 days</span><b class="mono">{dollars(week.cost)}{week.partial ? "+" : ""}</b></div>
-      <div><span class="muted">Failed runs, 7 days</span><b class="mono" class:failed={week.failed > 0}>{week.failed}{week.partial ? "+" : ""}</b></div>
+      <div><span class="muted">Runs today</span><b class="mono">{today?.runs ?? "…"}</b></div>
+      <div><span class="muted">Cost today</span><b class="mono">{today ? dollars(today.cost_micros) : "…"}</b></div>
+      <div><span class="muted">Cost, 7 days</span><b class="mono">{week ? dollars(week.cost_micros) : "…"}</b></div>
+      <div><span class="muted">Failed runs, 7 days</span><b class="mono" class:failed={(week?.failed ?? 0) > 0}>{week?.failed ?? "…"}</b></div>
     </section>
 
     <div class="main-col">

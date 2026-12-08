@@ -5,28 +5,26 @@
   import { dollars } from "../lib/format";
   import { poll } from "../lib/poll.svelte";
   import { navigate } from "../lib/router.svelte";
-  import { spendSince, startOfToday } from "../lib/runs";
-  import type { Agent, RunRecord, Status } from "../lib/types";
+  import { spend, startOfToday } from "../lib/runs";
+  import type { Agent, Spend, Status } from "../lib/types";
 
   let agents = $state<Agent[] | null>(null);
   let status = $state<Status | null>(null);
-  let runs = $state<RunRecord[]>([]);
+  /** What each agent spent today, by alias. */
+  let spentToday = $state<Record<string, Spend>>({});
 
   poll(async () => {
-    [agents, status, runs] = await Promise.all([
-      api.get<Agent[]>("/agents"),
-      api.get<Status>("/status"),
-      api.get<RunRecord[]>("/runs"),
-    ]);
+    const [list, now] = await Promise.all([api.get<Agent[]>("/agents"), api.get<Status>("/status")]);
+    const since = startOfToday();
+    spentToday = Object.fromEntries(
+      await Promise.all(list.map(async (a) => [a.alias, await spend({ agent: a.alias, since })] as const)),
+    );
+    [agents, status] = [list, now];
   }, 8000);
 
   function today(alias: string) {
-    const spend = spendSince(
-      runs.filter((r) => r.agent === alias),
-      startOfToday(),
-    );
-    if (spend.runs === 0) return "—";
-    return dollars(spend.cost) + (spendSince(runs, startOfToday()).partial ? "+" : "");
+    const s = spentToday[alias];
+    return !s || s.runs === 0 ? "—" : dollars(s.cost_micros);
   }
 </script>
 

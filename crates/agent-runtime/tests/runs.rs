@@ -8,7 +8,9 @@ use control_plane_common::journal::{Event, JournalWriter, Outcome};
 use control_plane_common::registry::{
     Access, Agent, AgentCard, AgentDirectory, AgentState, Credentials, ModelRef, Secret, Session,
 };
-use control_plane_common::runtime::{LimitSettings, RunControl, RunFilter, RunOutcome, Usage};
+use control_plane_common::runtime::{
+    LimitSettings, RunControl, RunFilter, RunOutcome, Spend, Usage,
+};
 use control_plane_common::skills::SkillMounts;
 use control_plane_common::{
     Alias, Caller, CorrelationId, Error, MessageId, Result, RunId, SessionKey, TaskId, Timestamp,
@@ -1080,7 +1082,7 @@ async fn runs_are_filtered_and_for_the_operator_only() {
 
     let filter = RunFilter {
         agent: Some(alias_of("manager")),
-        chain: None,
+        ..RunFilter::default()
     };
     let runs = s.runtime.runs(&operator(), filter).await.unwrap();
     assert_eq!(runs.len(), 1);
@@ -1092,6 +1094,60 @@ async fn runs_are_filtered_and_for_the_operator_only() {
         correlation_id: coder.correlation_id,
     };
     let denied = s.runtime.runs(&agent, RunFilter::default()).await;
+    assert!(matches!(denied, Err(Error::Forbidden(_))));
+}
+
+#[tokio::test]
+async fn spend_sums_every_run_that_matches_and_a_chain_counts_from_its_resume() {
+    let s = setup(vec![Script::Crash, Script::Settle, Script::Settle]).await;
+    s.runtime.start().await.unwrap();
+    let chain = CorrelationId::new();
+    let task = TaskId::new();
+    // The task's session fails once and is retried; the chain's own session settles.
+    deliver(&s, &message("coder", Some(task), chain)).await;
+    deliver(&s, &message("manager", None, chain)).await;
+
+    let operator = operator();
+    let spend = |filter| s.runtime.spend(&operator, filter);
+    let of_task = RunFilter {
+        session: Some(SessionKey::Task(task)),
+        ..RunFilter::default()
+    };
+    let expected = Spend {
+        runs: 2,
+        failed: 1,
+        cost_micros: 1500,
+    };
+    assert_eq!(spend(of_task.clone()).await.unwrap(), expected);
+    let listed = s.runtime.runs(&operator, of_task).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(spend(RunFilter::default()).await.unwrap().cost_micros, 3000);
+    let later = RunFilter {
+        since: Some(Timestamp::from_unix_millis(Timestamp::now().as_unix_millis() + 1).unwrap()),
+        ..RunFilter::default()
+    };
+    assert_eq!(spend(later).await.unwrap(), Spend::default());
+
+    let budget = s.runtime.chain_spend(&operator, chain).await.unwrap();
+    assert_eq!(
+        (budget.runs, budget.cost_micros, budget.since),
+        (3, 3000, None)
+    );
+    assert_eq!(
+        budget.cost_limit_micros,
+        Limits::default().cost_per_chain_micros
+    );
+    s.inbox.resume(chain, "coder");
+    let budget = s.runtime.chain_spend(&operator, chain).await.unwrap();
+    assert!(budget.since.is_some());
+    assert_eq!((budget.runs, budget.cost_micros), (0, 0));
+
+    let agent = Caller::Agent {
+        alias: alias_of("coder"),
+        run_id: RunId::new(),
+        correlation_id: chain,
+    };
+    let denied = s.runtime.chain_spend(&agent, chain).await;
     assert!(matches!(denied, Err(Error::Forbidden(_))));
 }
 

@@ -102,6 +102,22 @@ export interface RunRecord {
   usage: { tokens_in: number; tokens_out: number; cost_micros: number };
 }
 
+/** Every Run that matches a filter, summed by the server rather than paged. */
+export interface Spend {
+  runs: number;
+  failed: number;
+  cost_micros: number;
+}
+
+/** A chain against its safeguards, since it began or was last resumed (D100). */
+export interface ChainSpend {
+  runs: number;
+  cost_micros: number;
+  since: Time | null;
+  runs_limit: number;
+  cost_limit_micros: number;
+}
+
 export type Step =
   | { kind: "prompt" | "thinking" | "answer"; text: string; truncated: boolean }
   | { kind: "tool_call"; tool: string; arguments: unknown }

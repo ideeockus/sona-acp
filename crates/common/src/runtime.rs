@@ -113,11 +113,34 @@ pub enum Step {
     },
 }
 
-/// Which Runs to list. Empty means all; newest first either way.
+/// Which Runs to list or sum. Empty means all; a list is newest first either way.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunFilter {
     pub agent: Option<Alias>,
     pub chain: Option<CorrelationId>,
+    pub session: Option<SessionKey>,
+    /// Runs started at or after it.
+    pub since: Option<Timestamp>,
+}
+
+/// What the Runs that match a filter took, all of them rather than a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spend {
+    pub runs: u32,
+    pub failed: u32,
+    pub cost_micros: u64,
+}
+
+/// What a chain spent against its safeguards: counted since it began or was last
+/// resumed, as the safeguards count it (D100).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChainSpend {
+    pub runs: u32,
+    pub cost_micros: u64,
+    /// When the chain was last resumed; none when it never was.
+    pub since: Option<Timestamp>,
+    pub runs_limit: u32,
+    pub cost_limit_micros: u64,
 }
 
 /// What the operator asks of Agent Runtime. Exposed through the API.
@@ -136,6 +159,12 @@ pub trait RunControl: Send + Sync {
 
     /// The newest Runs that match, at most a hundred. The operator only.
     async fn runs(&self, caller: &Caller, filter: RunFilter) -> Result<Vec<RunRecord>>;
+
+    /// What every Run that matches spent. The operator only.
+    async fn spend(&self, caller: &Caller, filter: RunFilter) -> Result<Spend>;
+
+    /// What the chain spent against its safeguards. The operator only.
+    async fn chain_spend(&self, caller: &Caller, chain: CorrelationId) -> Result<ChainSpend>;
 
     async fn run(&self, caller: &Caller, run_id: RunId) -> Result<RunRecord>;
 

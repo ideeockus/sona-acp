@@ -3,6 +3,7 @@
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::str::FromStr;
 
 /// An instant, serialized as RFC 3339 in UTC, e.g. `2026-11-11T10:00:00.123Z` (D73).
 ///
@@ -38,6 +39,18 @@ impl fmt::Display for Timestamp {
     }
 }
 
+/// RFC 3339, as the API writes it; finer than a millisecond is cut off.
+impl FromStr for Timestamp {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let at: jiff::Timestamp = value
+            .parse()
+            .map_err(|_| Error::InvalidInput(format!("invalid time {value:?}")))?;
+        Self::from_unix_millis(at.as_millisecond())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +62,17 @@ mod tests {
             serde_json::to_string(&at).unwrap(),
             "\"2026-11-08T11:55:26.4Z\""
         );
+    }
+
+    #[test]
+    fn parses_what_it_writes() {
+        let at = Timestamp::from_unix_millis(1_794_138_926_400).unwrap();
+        assert_eq!(at.to_string().parse::<Timestamp>().unwrap(), at);
+        assert_eq!(
+            "2026-11-08T11:55:26.4009Z".parse::<Timestamp>().unwrap(),
+            at
+        );
+        assert!("yesterday".parse::<Timestamp>().is_err());
     }
 
     #[test]

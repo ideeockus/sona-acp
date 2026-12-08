@@ -395,6 +395,28 @@ impl RunControl for Runs {
         self.0.push(format!("runs {agent:?} {:?}", filter.chain));
         Ok(Vec::new())
     }
+    async fn spend(&self, caller: &Caller, filter: RunFilter) -> Result<Spend> {
+        operator_only(caller)?;
+        let session = filter.session.map(|s| s.to_string());
+        let since = filter.since.map(|t| t.to_string());
+        self.0.push(format!("spend {session:?} {since:?}"));
+        Ok(Spend {
+            runs: 2,
+            failed: 1,
+            cost_micros: 1500,
+        })
+    }
+    async fn chain_spend(&self, caller: &Caller, chain: CorrelationId) -> Result<ChainSpend> {
+        operator_only(caller)?;
+        self.0.push(format!("chain spend {chain}"));
+        Ok(ChainSpend {
+            runs: 3,
+            cost_micros: 1_200_000,
+            since: None,
+            runs_limit: 100,
+            cost_limit_micros: 5_000_000,
+        })
+    }
     async fn run(&self, caller: &Caller, run_id: RunId) -> Result<RunRecord> {
         operator_only(caller)?;
         Err(Error::NotFound(format!("run {run_id}")))
@@ -1123,6 +1145,43 @@ async fn runs_are_listed_by_agent_and_chain() {
     let (status, _) = call(&s.app, Method::GET, &uri, Some(OPERATOR), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, _) = call(&s.app, Method::GET, "/v1/runs", Some(AGENT), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn spend_sums_by_filter_and_by_chain() {
+    let s = setup();
+    let task = TaskId::new();
+    let uri = format!("/v1/runs/spend?session=task-{task}&since=2026-12-08T00:00:00Z");
+    let (status, body) = call(&s.app, Method::GET, &uri, Some(OPERATOR), None).await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({ "runs": 2, "failed": 1, "cost_micros": 1500 })
+        )
+    );
+    let chain = CorrelationId::new();
+    let uri = format!("/v1/chains/{chain}/spend");
+    let (status, body) = call(&s.app, Method::GET, &uri, Some(OPERATOR), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["cost_limit_micros"], 5_000_000);
+    assert_eq!(
+        *s.log.0.lock().unwrap(),
+        [
+            format!(r#"spend Some("task-{task}") Some("2026-12-08T00:00:00Z")"#),
+            format!("chain spend {chain}"),
+        ]
+    );
+
+    for uri in [
+        "/v1/runs/spend?since=yesterday",
+        "/v1/runs/spend?session=42",
+    ] {
+        let (status, _) = call(&s.app, Method::GET, uri, Some(OPERATOR), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    let (status, _) = call(&s.app, Method::GET, "/v1/runs/spend", Some(AGENT), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
